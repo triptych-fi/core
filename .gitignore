@@ -1,0 +1,15 @@
+out/
+cache/
+out-solar/
+cache-solar/
+out-solc/
+cache-solc/
+out-slither/
+cache-slither/
+out-halmos/
+cache-halmos/
+broadcast/
+crytic-export/
+medusa-corpus/
+medusa-logs/
+.env

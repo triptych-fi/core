@@ -1,0 +1,79 @@
+# Builds and tests run on Solar. Deploys, gas numbers, SDK vectors and CI run on solc: `FOUNDRY_PROFILE=solc forge ...`
+
+[profile.default]
+solc = "solar"
+evm_version = "cancun"
+via_ir = true
+optimizer = true
+bytecode_hash = "none"
+# remappings.txt is the whole list: the libraries' own remappings point into submodules that are not cloned
+auto_detect_remappings = false
+# 2394: the transient storage notice. 3860: initcode size, hit only by test contracts
+ignored_error_codes = [2394, 3860]
+ignored_warnings_from = ["script", "test/invariant", "lib"]
+# The handlers' coverage tests make thousands of calls, and a fork would cap a test at its block's gas limit
+gas_limit = 60_000_000_000
+disable_block_gas_limit = true
+fs_permissions = [
+  { access = "read-write", path = "formal/vectors" },
+  { access = "read-write", path = "./deployments" },
+  { access = "read", path = "./test/fork/fixtures" },
+]
+
+[profile.solc]
+solc = "0.8.39"
+out = "out-solc"
+cache_path = "cache-solc"
+# The most that fits: at 50,000 PositionManagerDeployer is over the 24 KB limit
+optimizer_runs = 49_999
+# Contracts over the limit at 49,999 are built at 800
+additional_compiler_profiles = [{ name = "800", optimizer_runs = 800 }]
+compilation_restrictions = [
+  { paths = "src/adapters/FablesAdapter.sol", max_optimizer_runs = 800 },
+  { paths = "src/periphery/routers/TriptychFablesRouter.sol", max_optimizer_runs = 800 },
+  { paths = "src/periphery/routers/TriptychUniswapV4Router.sol", max_optimizer_runs = 800 },
+  { paths = "src/periphery/TriptychPreviews.sol", max_optimizer_runs = 800 },
+]
+
+# `FOUNDRY_PROFILE=slither slither .` (Slither needs solc: Solar writes no AST)
+[profile.slither]
+solc = "0.8.39"
+out = "out-slither"
+cache_path = "cache-slither"
+
+[fuzz]
+runs = 1000
+
+[invariant]
+runs = 32
+depth = 50
+
+# Before a release: `FOUNDRY_PROFILE=deep forge test --match-contract HubInvariantTest`
+[profile.deep.invariant]
+runs = 256
+depth = 100
+
+[fmt]
+sort_imports = true
+# Ported code stays as its authors wrote it
+ignore = ["src/interfaces/external/pyth/**"]
+
+[lint]
+# Patterns the design uses on purpose (reviewed 2026-11-09)
+exclude_lints = [
+  "calls-loop",
+  "require-revert-in-loop",
+  "reentrancy-no-eth",
+  "reentrancy-events",
+  "unused-return",
+  "uninitialized-local",
+  "missing-zero-check",
+  "block-timestamp",
+]
+# Ported libraries, tests and the SDK vector script
+ignore = ["src/libraries/uniswap/**", "src/interfaces/external/pyth/**", "test/**", "script/SdkVectors.s.sol", "script/sdk/**"]
+
+# The URLs come from .env
+[rpc_endpoints]
+mainnet = "${ETH_RPC_URL}"
+robinhood = "${ROBINHOOD_RPC_URL}"

@@ -1,0 +1,7 @@
+{
+  "filter_paths": "lib/|test/|script/|src/libraries/uniswap/|src/interfaces/external/pyth/",
+  "detectors_to_exclude": "calls-loop,reentrancy-no-eth,reentrancy-events,unused-return,uninitialized-local,missing-zero-check,timestamp",
+  "exclude_informational": true,
+  "exclude_optimization": true,
+  "fail_on": "high"
+}

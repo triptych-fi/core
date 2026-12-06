@@ -1,0 +1,67 @@
+{
+  "chain": "robinhood",
+  "chainId": 4663,
+  "deployments": {
+    "fables": {
+      "adapter": "0xAA5c8462A6ADAd66a064a1B45f5dA99FAaEf2b5E",
+      "adapterIndex": 2,
+      "automator": "0x39abcE51294CF0EE6adC5E7e0022BB672183E7D9",
+      "isolated": false,
+      "lens": "0x3552Cf653C41B5f28d17acd498AD74C01c0c50f8",
+      "marketManager": "0xE0516889CE588EE5907198D35263b8d1e8064F13",
+      "name": "Fables",
+      "pairKey": "0x1fedaa6c2af036dacb38aee01561948e55805d3c12915ba8bad8c335ab4df011",
+      "positionManager": "0xC5ccA9019693abD2994554d7A77A235bdDD06b72",
+      "riskConfig": "0x7E54B7c563a0E9fEda71B47c3aDFa832660B54D9",
+      "router": "0xE00a7959644b93C3c96438A164F7cE96dc5b946d",
+      "set": "Core",
+      "startBlock": 129933487
+    },
+    "uniswap-v3": {
+      "adapter": "0xCdd11f7a984Ba4322C12636ce3E9442dC415179c",
+      "adapterIndex": 0,
+      "automator": "0x8E4A7192D9AA458e964Bf3a09194B2269aF6327f",
+      "isolated": false,
+      "lens": "0xa38013eCdC6EADEB5ff4D0b6b1738034bcB155b8",
+      "marketManager": "0xE0516889CE588EE5907198D35263b8d1e8064F13",
+      "name": "Uniswap v3",
+      "pairKey": "0x1a3da4171011347745df883c08bf7ec04bb4d1d65ddf5b4e90d41e69de30b012",
+      "positionManager": "0xC5ccA9019693abD2994554d7A77A235bdDD06b72",
+      "riskConfig": "0x7E54B7c563a0E9fEda71B47c3aDFa832660B54D9",
+      "router": "0x78AA8914382C49f7D88303714A4498774Eb2DD04",
+      "set": "Core",
+      "startBlock": 129933487
+    },
+    "uniswap-v4": {
+      "adapter": "0x3F9bEab9B8CB8ec134571fa15a6bCDe956b5D55f",
+      "adapterIndex": 1,
+      "automator": "0x7C6b815cd09d05B8a89D3bbA8fAf5c4fFDabE427",
+      "isolated": false,
+      "lens": "0x8d49bd4Df61DF39D301E8b5660A3886ab71339eE",
+      "marketManager": "0xE0516889CE588EE5907198D35263b8d1e8064F13",
+      "name": "Uniswap v4",
+      "pairKey": "0xf64d570db8516558411f6ab5c3059c3fde289ec4b218cf935876cc433fad125f",
+      "positionManager": "0xC5ccA9019693abD2994554d7A77A235bdDD06b72",
+      "riskConfig": "0x7E54B7c563a0E9fEda71B47c3aDFa832660B54D9",
+      "router": "0xBC53CA6ae2e66328c655357B6E48aBE8A019B864",
+      "set": "Core",
+      "startBlock": 129933487
+    }
+  },
+  "external": {
+    "fablesEmissionStream": "0x4aA54fA62bC8f6052fB4D3494A3fA79741Bda14c",
+    "permit2": "0x000000000022D473030F116dDEE9F6B43aC78BA3",
+    "stable": "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168",
+    "uniswapV3PositionManager": "0x73991a25C818Bf1f1128dEAaB1492D45638DE0D3",
+    "uniswapV3Quoter": "0x33e885eD0Ec9bF04EcfB19341582aADCb4c8A9E7",
+    "uniswapV4PositionManager": "0x58daec3116aae6D93017bAAea7749052E8a04fA7",
+    "uniswapV4Quoter": "0x8Dc178eFB8111BB0973Dd9d722ebeFF267c98F94",
+    "uniswapV4StateView": "0xF3334192D15450CdD385c8B70e03f9A6bD9E673b",
+    "weth": "0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73"
+  },
+  "shared": {
+    "factory": "0xA1904456629909243FCC928507A2AFcC5F6cFd7e",
+    "oracle": "0x218bA1324319AbB4f0b36a3AeaCba7dce1659cAa",
+    "timelock": "0xD3C87aD13B888053a8DdDc71fE4940C7435DEdFE"
+  }
+}
