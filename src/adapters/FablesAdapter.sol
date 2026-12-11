@@ -29,23 +29,20 @@ import {SafeTransferLib} from "solady/utils/SafeTransferLib.sol";
 /**
  *  @title  FablesAdapter
  *  @author Triptych
- *  @notice Fables liquidity, staked: Uniswap v4 pools whose hook keeps an LP ledger, deposited through that ledger
- *          and staked in it. Each `lpId` owns its receipts through its own account (`PositionAccount`, created at
- *          open at `accountOf(lpId)`): Fables pays FABLES per owner address, so it is exact per position. Hooks from an
- *          add-only allowlist (initial hooks at deploy, later hooks added by the factory admin through the timelock),
- *          supporting both Fables' older ledger (4-arg `stake`, global `paused`) and newer ledger (5-arg `stake`,
- *          per-pool `pausedFor`). `deposit` data: abi.encode(MintData). Native ETH is reported, paid and taken as WETH.
- *            - Staking: every receipt is staked, at open and at every add. Staked receipts give their swap fees to the
- *              pool's voters and earn FABLES, so a position here earns no fees (`feesOwed` is zero, `collectFees`
- *              pays nothing). The same pools earn fees as plain positions through UniswapV4Adapter
- *            - A pool whose gauge earns nothing, or a paused ledger: opens and adds revert (`GaugeOff`). A position
- *              already there stays staked
- *            - FABLES: Fables posts what each account earned as a merkle root; anyone can claim it to the account
- *              (`FablesEmissionStream.claim`, the account as the leaf). The adapter books what reached the account
- *              at the next change or `claimRewards`, split by units and time (RewardLedger)
- *            - Leaving never depends on Fables: `withdraw` can't be paused and the decrease path reads no gauge.
- *              FABLES that reaches a position after its last units left (settled later) is owed to the account that
- *              redeemed them (`lastHolder`)
+ *  @notice Holds staked Fables LP positions (Uniswap v4 pools managed by a Fables ledger hook).
+ *          - Deposits & native ETH: `deposit` expects `abi.encode(MintData)`. Native ETH (`address(0)`) is wrapped /
+ *            unwrapped automatically and exposed as WETH.
+ *          - Per-position accounts: Each `lpId` gets its own `PositionAccount` clone (`accountOf(lpId)`) at open to
+ *            hold its staked receipts, isolating per-owner FABLES emissions per position.
+ *          - Hook allowlist: Only hooks on an add-only allowlist (seeded at deploy, extended by factory admin via
+ *            timelock) are accepted, supporting both v1 (4-arg `stake`, global `paused`) and v2 (5-arg `stake`,
+ *            per-pool `pausedFor`) Fables ledgers.
+ *          - Staking & rewards: Positions are always staked (swap fees go to voters, so `feesOwed` is 0; use
+ *            `UniswapV4Adapter` for unstaked fee-earning positions). Opens and adds revert (`GaugeOff`) if the gauge is
+ *            inactive or paused. Anyone can claim a position's merkle FABLES into its `PositionAccount`; `RewardLedger`
+ *            books arrivals on the next liquidity change or `claimRewards`.
+ *          - Unblockable exits: Withdrawals never read the gauge and cannot be paused. FABLES arriving after a
+ *            position's last units exit is credited to the final redeemer (`lastHolder`).
  */
 contract FablesAdapter is RewardLedger, PoolRegistry, PositionAccounts, ITriptychRangeAdapter, ITriptychRewardsAdapter {
     using SafeTransferLib for address;

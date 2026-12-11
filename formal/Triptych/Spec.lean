@@ -270,20 +270,21 @@ and what one unit of principal owes of the repaid debt plus 10^-18 USD. -/
 def liquidationRounding (m : Market) (adapterRounding : ℚ) (b price unit : Nat) : ℚ :=
   adapterRounding + (b : ℚ) / WAD * ((debtPrice m + 2) * price / unit + 1)
 
-/-- A liquidation of a position owing `q` of market `m`'s principal and other debts worth `others`, repaid in
-the market. `D` and `D'` are its debts in USD before and after, `b` the penalty it bore, and `C'` what the units it
-keeps are worth: at least their share of `C` less `adapterRounding`, what the adapter's rounding loses on a slice
-of units (ASSUMPTIONS.md gives Triptych's adapters'). A position with collateral has units, and the penalty is at least
-`MIN_INCENTIVE`, as `TriptychRiskConfig` keeps it. -/
+/-- A liquidation of a position owing `q` of market `m`'s principal and other debts worth `others`: the
+liquidator's offer `maxRepay` cut, the seize, and the repayment booked in the market. `D` and `D'` are its debts in
+USD before and after, `b` the penalty it bore, and `C'` what the units it keeps are worth: at least their share of
+`C` less `adapterRounding`, what the adapter's rounding loses on a slice of units (ASSUMPTIONS.md gives Triptych's
+adapters'). A position with collateral has units, and the penalty is at least `MIN_INCENTIVE`, as
+`TriptychRiskConfig` keeps it. -/
 def Liquidated (l : Liquidation) (m : Market) (q C D others price unit pen maxRepay U b C' D' : Nat)
     (adapterRounding : ℚ) : Prop :=
-  ∃ d Dd seized repaid r m' d' Dd',
+  ∃ d Dd cap seized repaid r m' d' Dd',
     0 < U ∧ MIN_INCENTIVE ≤ pen ∧ q ≤ m.totalBorrowPrincipal ∧
     toDebt q m.borrowIndex .up = some d ∧
     mulDivUp d price unit = some Dd ∧ D = Dd + others ∧
     l.bearable C D pen = some b ∧
-    l.liquidate C D d price unit pen maxRepay U = some (seized, repaid) ∧
-    repayAmounts m q repaid = some r ∧ repay m r.2 r.1 = some m' ∧
+    l.cutOffer m q maxRepay = some cap ∧ l.liquidate C D d price unit pen cap U = some (seized, repaid) ∧
+    l.book m q repaid = some r ∧ repay m r.2 r.1 = some m' ∧
     toDebt (q - r.2) m'.borrowIndex .up = some d' ∧
     mulDivUp d' price unit = some Dd' ∧ D' = Dd' + others ∧
     ((U - seized : Nat) : ℚ) * C / U ≤ C' + adapterRounding
@@ -305,7 +306,7 @@ def CoveredStaysCovered (l : Liquidation) : Prop :=
     liquidationRounding m ε b price unit ≤ ((MIN_INCENTIVE - WAD : Nat) : ℚ) / WAD * D' → D' ≤ C'
 
 /-- **Q4. Dust can't block a liquidation.** A position with collateral can be liquidated however small its debt:
-repaying its whole debt reverts neither in the liquidation nor in the market. Within bounds every real position
+offering its whole debt reverts neither in the liquidation nor in the market. Within bounds every real position
 is under (USD values and the debt's unit below 2^120, units and the market's numbers in their 128 bits, an index
 of at least 1, what the market is owed within supply, as M1 keeps it). It may take no units: a debt worth less
 than a unit is repaid for nothing. -/
@@ -317,8 +318,25 @@ def DustNeverBlocks (l : Liquidation) : Prop :=
     toDebt q m.borrowIndex .up = some d → mulDivUp d price unit = some Dd →
     0 < C → 0 < price → 0 < unit → MIN_INCENTIVE ≤ pen → pen ≤ MAX_PENALTY →
     C < 2 ^ 120 → Dd + others < 2 ^ 120 → U < U128 → unit < 2 ^ 120 →
-    ∃ seized repaid r m', l.liquidate C (Dd + others) d price unit pen d U = some (seized, repaid) ∧
-      repayAmounts m q repaid = some r ∧ repay m r.2 r.1 = some m'
+    ∃ cap seized repaid r m', l.cutOffer m q d = some cap ∧
+      l.liquidate C (Dd + others) d price unit pen cap U = some (seized, repaid) ∧
+      l.book m q repaid = some r ∧ repay m r.2 r.1 = some m'
+
+/-- **Q5. A borrower pays only for the debt a liquidation clears.** The collateral a liquidation takes is worth at
+most the penalty borne × the debts it clears, plus the penalty × 10^-18 USD and the adapter's rounding, whatever the
+index: one that clears nothing takes no more than that rounding. -/
+def BorrowerPaysForWhatIsCleared (l : Liquidation) : Prop :=
+  ∀ m q C D others price unit pen maxRepay U b C' D' ε,
+    Liquidated l m q C D others price unit pen maxRepay U b C' D' ε →
+    (C : ℚ) - C' ≤ (b : ℚ) / WAD * ((D : ℚ) - D' + 1) + ε
+
+/-- **Q6. A liquidation clears debt and charges at most the offer.** Whatever the liquidator offers, a liquidation
+that goes through clears some of the position's principal, and the market charges at most the offer. -/
+def LiquidationClearsDebt (l : Liquidation) : Prop :=
+  ∀ (m : Market) q d C D price unit pen maxRepay U cap seized repaid r,
+    toDebt q m.borrowIndex .up = some d → l.cutOffer m q maxRepay = some cap →
+    l.liquidate C D d price unit pen cap U = some (seized, repaid) → l.book m q repaid = some r →
+    0 < r.2 ∧ r.1 ≤ maxRepay
 
 /-! ## The liquidation fee
 

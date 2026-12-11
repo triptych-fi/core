@@ -152,10 +152,19 @@ theorem liquidated :
     MIN_INCENTIVE * (9999999 * 10 ^ 12) ≤ 10999998900000000000 * WAD ∧
     Spec.liquidationRounding ⟨10 ^ 7, 9999999, RAY⟩ (9999999 * 10 ^ 9) (11 * 10 ^ 17) (10 ^ 18)
       (10 ^ 6) ≤ ((MIN_INCENTIVE - WAD : Nat) : ℚ) / WAD * (1999999 * 10 ^ 12 : Nat) := by
-  refine ⟨⟨9999999, 9999999 * 10 ^ 12, 880, 8000000, (8000000, 8000000), ⟨10 ^ 7, 1999999, RAY⟩,
+  refine ⟨⟨9999999, 9999999 * 10 ^ 12, 8000000, 880, 8000000, (8000000, 8000000), ⟨10 ^ 7, 1999999, RAY⟩,
     1999999, 1999999 * 10 ^ 12, by decide, by decide, by decide, by decide, by decide, rfl, by decide, by decide,
-    by decide, by decide, by decide, by decide, rfl, by norm_num⟩, by decide, ?_⟩
+    by decide, by decide, by decide, by decide, by decide, rfl, by norm_num⟩, by decide, ?_⟩
   norm_num [Spec.liquidationRounding, Spec.debtPrice, RAY, MIN_INCENTIVE, WAD]
+
+/-- Q6: Q1's liquidation, cut and booked: the $8 offer buys whole principal, and the market clears 8000000. -/
+theorem liquidationCleared :
+    toDebt 9999999 RAY .up = some 9999999 ∧
+    wholePrincipal ⟨10 ^ 7, 9999999, RAY⟩ 9999999 8000000 = some 8000000 ∧
+    triptychLiquidation.liquidate 10999998900000000000 (9999999 * 10 ^ 12) 9999999 (10 ^ 18) (10 ^ 6) MAX_PENALTY
+      8000000 1100 = some (880, 8000000) ∧
+    liquidationRepayAmounts ⟨10 ^ 7, 9999999, RAY⟩ 9999999 8000000 = some (8000000, 8000000) := by
+  decide
 
 /-- Q4: Q1's liquidation, its $10 debt a market's only borrow, supply above it. -/
 theorem dustLiquidation :

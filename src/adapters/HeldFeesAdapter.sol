@@ -9,8 +9,12 @@ import {SafeTransferLib} from "solady/utils/SafeTransferLib.sol";
 /**
  *  @title  HeldFeesAdapter
  *  @author Triptych
- *  @notice A FeeLedger for exchanges that pay a position's fees to the adapter: it holds them per position, counted
- *          apart from the tokens sent in for a deposit.
+ *  @notice Extension of `FeeLedger` for DEXs that force-collect fees to the adapter (e.g., on every liquidity change
+ *          or only all at once, as in Uniswap v4 and Ekubo).
+ *          - Custody: Holds collected fee tokens on the adapter and tracks them per position (`fees[lpId]`) and per
+ *            token (`held[token]`).
+ *          - Deposit isolation: `_sentIn(token)` subtracts `held[token]` from the adapter's balance so custody of
+ *            accrued fees is never mixed with tokens transferred in for a deposit or liquidity increase.
  */
 abstract contract HeldFeesAdapter is FeeLedger {
     using SafeTransferLib for address;

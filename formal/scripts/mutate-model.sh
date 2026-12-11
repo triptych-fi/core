@@ -10,6 +10,8 @@ cp "${models[@]}" "$backup"
 restore() { for f in "${models[@]}"; do cp "$backup/$(basename "$f")" "$f"; done; }
 trap 'restore; rm -rf "$backup"; lake build vectors -q >/dev/null' EXIT
 
+# The cut (`wholePrincipal`) has no vector and no mutation: it is `TriptychPositionManager.liquidate`'s two
+# conversions, each vectored (`principal`), and Q6's `offerNotCut` shows the spec rejects a liquidation without it
 # `liquidate`'s first two requires have no mutation: without them a zero collateral or debt still reverts later (a
 # division by zero, or the zero repayment)
 # `amountsForLiquidity`'s range bounds have no mutation: at s = lower or s = upper both branches give the same
@@ -39,10 +41,15 @@ mutations=(
   "a borrow's principal leaves the fee out~toPrincipal (← add256 assets fee)~toPrincipal (← add256 assets 0)"
   "a borrow books its fee, not what the market is owed more~toU128 (m.totalSupplyAssets + m₁.owed - m.owed - assets)~toU128 (m.totalSupplyAssets + fee)"
   "no cash check~require (assets ≤ cash)~require True"
-  "repay of exactly the debt takes the partial path~if debt ≤ assets then~if debt < assets then"
-  "a repayment's debt rounds down~let debt ← toDebt principal m.borrowIndex .up~let debt ← toDebt principal m.borrowIndex .down"
+  "repay of exactly the debt takes the partial path~if debt ≤ assets then pure (debt, principal) else do\n    require (assets ≠ 0)\n    pure (assets~if debt < assets then pure (debt, principal) else do\n    require (assets ≠ 0)\n    pure (assets"
+  "a repayment's debt rounds down~let debt ← toDebt principal m.borrowIndex .up\n  if debt ≤ assets then pure (debt, principal) else do\n    require (assets ≠ 0)\n    pure (assets~let debt ← toDebt principal m.borrowIndex .down\n  if debt ≤ assets then pure (debt, principal) else do\n    require (assets ≠ 0)\n    pure (assets"
   "a partial repayment clears principal rounded up~pure (assets, ← toPrincipal assets m.borrowIndex .down)~pure (assets, ← toPrincipal assets m.borrowIndex .up)"
-  "repay of 0 accepted~    require (assets ≠ 0)~    require True"
+  "repay of 0 accepted~    require (assets ≠ 0)\n    pure (assets~    require True\n    pure (assets"
+  "a liquidation's debt rounds down~let debt ← toDebt principal m.borrowIndex .up\n  if debt ≤ assets then pure (debt, principal) else do\n    require (assets ≠ 0)\n    let cleared~let debt ← toDebt principal m.borrowIndex .down\n  if debt ≤ assets then pure (debt, principal) else do\n    require (assets ≠ 0)\n    let cleared"
+  "a liquidation of 0 accepted~    require (assets ≠ 0)\n    let cleared~    require True\n    let cleared"
+  "a liquidation's principal rounds down~let cleared ← toPrincipal assets m.borrowIndex .up~let cleared ← toPrincipal assets m.borrowIndex .down"
+  "a liquidation's charge rounds down~pure (← toDebt cleared m.borrowIndex .up, cleared)~pure (← toDebt cleared m.borrowIndex .down, cleared)"
+  "a liquidation is charged what was paid~pure (← toDebt cleared m.borrowIndex .up, cleared)~pure (assets, cleared)"
   "reducing a debt leaves the market's principal~let m₁ : Market := { m with totalBorrowPrincipal := left }\n  pure (m.owed - m₁.owed, m₁)~let m₁ : Market := m\n  pure (m.owed - m₁.owed, m₁)"
   "a debt's principal comes off at its worth rounded up~pure (m.owed - m₁.owed, m₁)~pure ((principal * m.borrowIndex + RAY - 1) / RAY, m₁)"
   "repay keeps what it paid over what it booked~let total ← add256 m.totalSupplyAssets paid~let total ← add256 m.totalSupplyAssets booked"

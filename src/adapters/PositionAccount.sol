@@ -8,9 +8,11 @@ interface IPositionAccounts {
 /**
  *  @title  PositionAccount
  *  @author Triptych
- *  @notice One position's own account, cloned (EIP-1167) by an adapter whose DEX books balances, IOUs or rewards per
- *          address instead of per position. Calls only what the adapter tells it to, and accepts ERC-721 transfers
- *          only from the position managers and gauges the adapter names.
+ *  @notice Minimal per-position smart account deployed as an EIP-1167 clone by `PositionAccounts`.
+ *          - Purpose: Isolates custody and reward accounting for DEXs that track balances, receipts, or emissions per
+ *            owner address rather than per position (e.g., Aero gauges, Fables ledgers).
+ *          - Permissions: Only the deploying adapter can invoke `execute`, and `onERC721Received` only accepts NFTs
+ *            approved by the adapter's `acceptsERC721` check.
  */
 contract PositionAccount {
     error NotAdapter();

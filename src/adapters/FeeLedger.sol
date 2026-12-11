@@ -13,11 +13,13 @@ import {SafeCastLib} from "solady/utils/SafeCastLib.sol";
 /**
  *  @title  FeeLedger
  *  @author Triptych
- *  @notice Each holder's share of a position's fees: a checkpoint per (account, position), booked at the position's
- *          fee growth per unit before every change of the account's units but a seize. A seize books nothing: the
- *          seized units take their bookmark and their pro-rata share of the source's credited `owed` to the receiver,
- *          so what they earned and wasn't collected goes with them. The adapter supplies the growth and pays. Every
- *          payout sends the protocol its cut (`ITriptychRiskConfig.feeCut`) and the holder the rest.
+ *  @notice Tracks each holder's share of swap fees for a shared LP position using per-(account, lpId) checkpoints.
+ *          - Checkpointing: Before an account's units change (adds, redeems, or fee claims), its accrued fees are
+ *            checkpointed against the position's cumulative fee growth per unit.
+ *          - Seizes (liquidations): Do not collect or transfer tokens. Instead, the seized units carry their fee
+ *            bookmark and pro-rata share of uncollected `owed` fees to the recipient.
+ *          - Payouts: Concrete adapters supply fee growth and token transfers; every payout deducts the protocol cut
+ *            (`ITriptychRiskConfig.feeCut`) and sends the remainder to the holder.
  */
 abstract contract FeeLedger is BaseAdapter {
     using FeeLogic for FeeCheckpoint;

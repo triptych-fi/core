@@ -36,14 +36,24 @@ def seize (units collateralUsd repay price unit penalty : Nat) : Option (Nat × 
     let seized ← mulDiv units withPenalty collateralUsd
     pure (seized, repay)
 
-/-- A liquidation's two steps, so `Spec` can state properties of any implementation and `Mutants` can show the
-statements reject wrong ones. -/
+/-- `TriptychPositionManager.liquidate`'s cut, in market `m` for a position owing `principal`: an offer under the
+whole debt becomes what the whole principal it buys owes, rounded down; an offer of the whole debt or more is left
+as it is. -/
+def wholePrincipal (m : Market) (principal offer : Nat) : Option Nat := do
+  let debt ← toDebt principal m.borrowIndex .up
+  if offer < debt then toDebt (← toPrincipal offer m.borrowIndex .down) m.borrowIndex .down else pure offer
+
+/-- A liquidation's steps, so `Spec` can state properties of any implementation and `Mutants` can show the
+statements reject wrong ones: the penalty borne, the seize, the cut of the liquidator's offer before it, and how
+the market books the repayment after it, `(assets charged, principal cleared)`. -/
 structure Liquidation where
   bearable : Nat → Nat → Nat → Option Nat
   seize : Nat → Nat → Nat → Nat → Nat → Nat → Option (Nat × Nat)
+  cutOffer : Market → Nat → Nat → Option Nat
+  book : Market → Nat → Nat → Option (Nat × Nat)
 
 /-- Triptych's. -/
-def triptychLiquidation : Liquidation := ⟨bearable, seize⟩
+def triptychLiquidation : Liquidation := ⟨bearable, seize, wholePrincipal, liquidationRepayAmounts⟩
 
 /-- `LiquidationLogic.liquidate` once the position is liquidatable: a debt of `debt` assets (worth `debtUsd` with
 the position's other debts) against `units` worth `collateralUsd`, and a liquidator offering `maxRepay`. -/

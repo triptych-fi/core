@@ -487,6 +487,21 @@ contract SdkVectorLines is CommonBase {
         return string.concat(_u(m.borrowIndex), _u(principal), _u(assets), "=> ", out);
     }
 
+    function lineLiquidationRepay() external returns (string memory) {
+        Market.State memory m = _market();
+        uint256 principal = _chance(20) ? 0 : _between(0, _maxPrincipal(m));
+        uint256 assets = _chance(10) ? _any() : _between(0, _owed(m) * 2);
+        // Under one unit of principal's worth, where rounding up matters most
+        if (_chance(4)) assets = _between(0, m.borrowIndex / 1e27 + 1);
+        string memory out;
+        try world.liquidationRepayAmounts(m, principal, assets) returns (uint256 charged, uint256 cleared) {
+            out = string.concat(_u(charged), vm.toString(cleared));
+        } catch (bytes memory reason) {
+            out = _err(reason);
+        }
+        return string.concat(_u(m.borrowIndex), _u(principal), _u(assets), "=> ", out);
+    }
+
     function lineWriteOff() external returns (string memory) {
         Market.State memory m = _market();
         // A position's lane holds 1 to 2^119 - 1 of principal; past the market's total, the write-off reverts

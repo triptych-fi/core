@@ -20,11 +20,15 @@ import {SafeTransferLib} from "solady/utils/SafeTransferLib.sol";
 /**
  *  @title  UniswapV3Adapter
  *  @author Triptych
- *  @notice Uniswap v3 liquidity held in the pools directly, one pool position per range; each `lpId` owns a share of
- *          it. `deposit` data: abi.encode(MintData), minted with the tokens sent to the adapter first, the rest
- *          refunded to `refundTo`. Pool rounding can leave a range's fees a few wei under its holders' sum:
- *          `collectFees` returns what the pool paid. Liquidity anyone else adds to the adapter's range (the pool takes
- *          any owner) belongs to no position.
+ *  @notice Holds Uniswap v3 liquidity directly in v3 pools (no NFT manager), pooling all `lpId`s sharing the same
+ *          `(pool, tickLower, tickUpper)` into a single pool position while tracking each `lpId`'s share.
+ *          - Deposits: `deposit` expects `abi.encode(MintData)`. Tokens must be transferred to the adapter beforehand;
+ *            unused amounts are refunded to `refundTo`.
+ *          - Fees: Uses `FeeLedger` to track per-holder fees directly in the v3 pool. Because pool rounding can leave
+ *            a range's collected fees a few wei below the sum of holders' shares, `collectFees` returns the exact
+ *            amount the pool pays out.
+ *          - External mints: Anyone can mint v3 liquidity with this adapter as owner; unsolicited liquidity is not
+ *            credited to any `lpId`.
  */
 contract UniswapV3Adapter is FeeLedger, ITriptychRangeAdapter {
     using SafeCastLib for uint256;

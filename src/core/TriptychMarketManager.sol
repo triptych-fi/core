@@ -22,9 +22,13 @@ import {ERC6909TokenSupply} from "@openzeppelin/contracts/token/ERC6909/extensio
 /**
  *  @title  TriptychMarketManager
  *  @author Triptych
- *  @notice The lenders' side of one Triptych deployment: one lending market per asset (lender share id =
- *          asset.toId()) and the debt of the paired TriptychPositionManager's positions. Only the paired position manager can
- *          borrow, repay for a liquidator or write off.
+ *  @notice Lender-facing core of a Triptych deployment, managing per-asset lending markets and borrower debt.
+ *          - Lending markets: Each listed asset has one ERC-6909 share token (`id = asset.toId()`) that accrues borrow
+ *            interest (net of the market's reserve factor) for suppliers.
+ *          - Debt accounting: Tracks per-(account, lpId) debt lanes for positions managed by the paired
+ *            `TriptychPositionManager`.
+ *          - Access control: Anyone can supply, withdraw, or repay debt; only the paired `TriptychPositionManager` can
+ *            originate borrows, settle liquidation repayments, or write off bad debt.
  */
 contract TriptychMarketManager is ITriptychMarketManager, TriptychCore {
     using Market for Market.State;
@@ -34,10 +38,13 @@ contract TriptychMarketManager is ITriptychMarketManager, TriptychCore {
                              STATE
         ================================================  */
 
+    /// @dev Upper bound on a market's reserve factor (50% of accrued borrow interest)
     uint256 internal constant MAX_RESERVE_FACTOR = 0.5e18;
-    /// @dev What a new market starts at; the admin can move it (`setReserveFactor`)
+
+    /// @dev Default reserve factor assigned to newly created markets (20%); adjustable via `setReserveFactor`
     uint64 internal constant INITIAL_RESERVE_FACTOR = 0.2e18;
 
+    /// @dev Packed storage struct holding all lending markets, market list, and per-(account, lpId) debt lanes
     MarketManagerState internal $;
 
     /*  ================================================
@@ -50,11 +57,13 @@ contract TriptychMarketManager is ITriptychMarketManager, TriptychCore {
                            MODIFIERS
         ================================================  */
 
+    /// @dev Restricts calls to the factory admin
     modifier onlyAdmin() {
         if (msg.sender != ITriptychFactory(factory).admin()) revert NotAdmin();
         _;
     }
 
+    /// @dev Restricts calls to the paired `TriptychPositionManager`
     modifier onlyPositionManager() {
         if (msg.sender != address(positionManager())) revert NotPositionManager();
         _;
@@ -182,9 +191,14 @@ contract TriptychMarketManager is ITriptychMarketManager, TriptychCore {
         onlyPositionManager
         returns (uint256 repaid)
     {
-        Market.State storage market;
-        (market, repaid) = _bookRepay(account, id, asset, assets);
+        // Book repayment first (tokens are pulled later via `collectRepayment` when the locker settles)
+        Market.State storage market = _accrue(asset);
+        uint256 principal;
+        (repaid, principal) = BorrowLogic.liquidationRepayAmounts($, market, account, id, assets);
+        BorrowLogic.repay($, market, account, id, repaid, principal);
+        emit Repay(account, id, asset, repaid, principal);
         if (fee > 0) {
+            // Credit the protocol's liquidation fee as pending reserve shares backed by the settled fee tokens
             uint256 lender = asset.toId();
             uint256 feeShares = Market.toShares(fee, market.totalSupplyAssets, totalSupply(lender));
             market.totalSupplyAssets += fee.toUint128();
@@ -206,7 +220,7 @@ contract TriptychMarketManager is ITriptychMarketManager, TriptychCore {
     function writeOff(address account, uint256 id) external override nonReentrant onlyPositionManager {
         (DebtLane l0, DebtLane l1) = DebtLanes.parse($.debts[account][id]);
         if (l0.isEmpty()) revert NoDebt();
-        // Lane 1 first: clearing lane 0 moves lane 1 into its place
+        // Clear lane 1 before lane 0: removing lane 0 shifts lane 1 down into slot 0
         if (!l1.isEmpty()) _writeOff($.marketList[l1.marketIndex()], account, id);
         _writeOff($.marketList[l0.marketIndex()], account, id);
     }
@@ -258,8 +272,8 @@ contract TriptychMarketManager is ITriptychMarketManager, TriptychCore {
         ================================================  */
 
     /// @inheritdoc IERC6909TokenSupply
-    /// @dev A lender id's supply counts the protocol's shares not minted yet (`Market.pendingReserveShares`): every
-    ///      share price reads this, never the minted supply alone
+    /// @dev Includes unminted protocol reserve shares (`pendingReserveShares`) so every share-to-asset conversion
+    ///      reflects the protocol's accrued cut without minting on every accrual
     function totalSupply(uint256 id) public view override(ERC6909TokenSupply, IERC6909TokenSupply) returns (uint256) {
         if (id > type(uint160).max) return 0;
         return super.totalSupply(id) + $.markets[CurrencyLibrary.fromId(id)].pendingReserveShares;
@@ -273,6 +287,14 @@ contract TriptychMarketManager is ITriptychMarketManager, TriptychCore {
     /// @inheritdoc ITriptychMarketManager
     function getMarket(Currency asset) external view override returns (Market.State memory) {
         return $.markets[asset];
+    }
+
+    /// @inheritdoc ITriptychMarketManager
+    function borrowIndex(Currency asset) external view override returns (uint256) {
+        Market.State memory market = $.markets[asset];
+        if (!market.exists) revert MarketNotFound(asset);
+        market.accrue();
+        return market.borrowIndex;
     }
 
     /// @inheritdoc ITriptychMarketManager
@@ -376,10 +398,8 @@ contract TriptychMarketManager is ITriptychMarketManager, TriptychCore {
                             INTERNAL
         ================================================  */
 
-    /**
-     *  @dev `Market.accrue` takes a `Market.State memory` because the views run the same function,
-     *        no other state-changing path holds a `Market.State memory`
-     */
+    /// @dev Accrues interest for `asset` up to `block.timestamp`, updates storage, and books protocol reserve shares.
+    ///      Copies into memory so the same `Market.accrue` routine is shared with read-only views
     function _accrue(Currency asset) internal returns (Market.State storage market) {
         market = $.markets[asset];
         if (!market.exists) revert MarketNotFound(asset);
@@ -397,6 +417,7 @@ contract TriptychMarketManager is ITriptychMarketManager, TriptychCore {
         emit AccrueInterest(asset, interest, reserveShares, accrued.totalBorrowAssets(), accrued.rateAtTarget);
     }
 
+    /// @dev Accrues interest and reduces `(account, id)`'s debt in `asset` without transferring tokens
     function _bookRepay(address account, uint256 id, Currency asset, uint256 assets)
         internal
         returns (Market.State storage market, uint256 repaid)
@@ -409,6 +430,7 @@ contract TriptychMarketManager is ITriptychMarketManager, TriptychCore {
         emit Repay(account, id, asset, repaid, principal);
     }
 
+    /// @dev Zeroes `(account, id)`'s remaining debt in `asset` and socializes the loss across `totalSupplyAssets`
     function _writeOff(Currency asset, address account, uint256 id) internal {
         Market.State storage market = _accrue(asset);
         uint256 principal = BorrowLogic.principalOf($, market, account, id);
@@ -418,7 +440,7 @@ contract TriptychMarketManager is ITriptychMarketManager, TriptychCore {
         emit BadDebt(account, id, asset, loss);
     }
 
-    /// @dev What `principal` of `asset`'s debt owes now, interest to this block included; rounded up
+    /// @dev Converts `principal` into current debt assets (including unaccrued interest to `block.timestamp`), rounded up
     function _debtAssets(Currency asset, uint256 principal) internal view returns (uint256) {
         if (principal == 0) return 0;
         Market.State storage market = $.markets[asset];
@@ -429,6 +451,7 @@ contract TriptychMarketManager is ITriptychMarketManager, TriptychCore {
         return Market.toDebt(principal, accrued.borrowIndex, Rounding.Up);
     }
 
+    /// @dev Simulates interest accrual up to `block.timestamp` in memory, returning the updated market and total shares
     function _expectedMarket(Currency asset) internal view returns (Market.State memory market, uint256 totalShares) {
         market = $.markets[asset];
         if (!market.exists) revert MarketNotFound(asset);
@@ -438,8 +461,8 @@ contract TriptychMarketManager is ITriptychMarketManager, TriptychCore {
         totalShares += market.reserveShares(reserveAssets, totalShares);
     }
 
-    /// @dev Adds the protocol's `shares` to the market's pending ones, minted on `mintReserves` (or here, in the
-    ///      unlikely case they would no longer fit)
+    /// @dev Accumulates protocol reserve shares in `pendingReserveShares` (deferred until `mintReserves`), flushing
+    ///      immediately if the uint112 accumulator would overflow
     function _bookReserves(Market.State storage market, uint256 id, uint256 shares) internal {
         uint256 pending = market.pendingReserveShares + shares;
         if (pending > type(uint112).max) {
@@ -450,10 +473,12 @@ contract TriptychMarketManager is ITriptychMarketManager, TriptychCore {
         market.pendingReserveShares = pending.toUint112();
     }
 
+    /// @dev Mints protocol reserve ERC-6909 shares to the factory's `protocolReserves` recipient
     function _mintReserves(uint256 id, uint256 shares) internal {
         _mint(ITriptychFactory(factory).protocolReserves(), id, shares);
     }
 
+    /// @dev Pulls `assets` from `from` and verifies the exact balance increase, rejecting fee-on-transfer tokens
     function _pullExact(Currency asset, address from, uint256 assets) internal {
         uint256 before = asset.balanceOfSelf();
         // forge-lint: disable-next-line(arbitrary-send-erc20)

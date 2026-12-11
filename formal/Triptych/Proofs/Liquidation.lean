@@ -184,17 +184,81 @@ theorem debt_left {m m' : Market} {q d R d' : ℕ} {r : ℕ × ℕ}
   have : (d' : ℚ) < (((d : ℚ) - R + 1) * RAY + i) / RAY := by rw [lt_div_iff₀ hR0]; exact key
   linarith
 
+/-- A liquidation's booking of `R` against a debt of `d` (the position's principal `q`, rounded up): the whole
+debt, or principal worth at least `R` and at most `q`, charged what it owes rounded up. -/
+theorem book_spec {m : Market} {q d R : ℕ} {r : ℕ × ℕ} (hd : toDebt q m.borrowIndex .up = some d)
+    (hr : liquidationRepayAmounts m q R = some r) :
+    0 < q ∧ ((d ≤ R ∧ r = (d, q)) ∨
+      (R < d ∧ 0 < R ∧ r.2 ≤ q ∧ R * RAY ≤ r.2 * m.borrowIndex ∧ r.2 * m.borrowIndex < R * RAY + m.borrowIndex ∧
+        r.1 * RAY < r.2 * m.borrowIndex + RAY)) := by
+  have hq : q ≠ 0 := by
+    intro h0
+    simp [liquidationRepayAmounts, require, h0] at hr
+  have rq : require (q ≠ 0) = some () := by simp [require, hq]
+  simp only [liquidationRepayAmounts, rq, hd, Option.bind_eq_bind, Option.bind_some, Option.pure_def] at hr
+  refine ⟨Nat.pos_of_ne_zero hq, ?_⟩
+  split_ifs at hr with hle
+  · exact Or.inl ⟨hle, (Option.some.inj hr).symm⟩
+  have hR : R ≠ 0 := by
+    intro h0
+    simp [require, h0] at hr
+  have rR : require (R ≠ 0) = some () := by simp [require, hR]
+  simp only [rR, Option.bind_some, Option.bind_eq_some_iff] at hr
+  obtain ⟨p, hp, c, hc, hr⟩ := hr
+  obtain rfl := Option.some.inj hr
+  obtain ⟨hi, hp⟩ := toPrincipal_up hp
+  have cp := ceil_bounds hi hp
+  have cc := ceil_bounds ray_pos (toDebt_up hc)
+  have cd := ceil_bounds ray_pos (toDebt_up hd)
+  have hlt : R < d := Nat.lt_of_not_le hle
+  -- worth less than the debt, so less than the position's principal
+  have hRq : R * RAY < q * m.borrowIndex := by
+    have h1 : (R + 1) * RAY ≤ d * RAY := Nat.mul_le_mul_right _ hlt
+    rw [Nat.succ_mul] at h1
+    omega
+  have hpq : p ≤ q := by
+    by_contra h
+    have : (q + 1) * m.borrowIndex ≤ p * m.borrowIndex := Nat.mul_le_mul_right _ (by omega)
+    rw [Nat.succ_mul] at this
+    omega
+  exact Or.inr ⟨hlt, Nat.pos_of_ne_zero hR, hpq, cp.1, cp.2, cc.2⟩
+
+/-- A liquidation's booking of `R` of a debt of `d` leaves at most `d - R`: the principal cleared rounds up. -/
+theorem book_left {m m' : Market} {q d R d' : ℕ} {r : ℕ × ℕ}
+    (hd : toDebt q m.borrowIndex .up = some d) (hR : R ≤ d)
+    (hr : liquidationRepayAmounts m q R = some r) (hm : repay m r.2 r.1 = some m')
+    (hd' : toDebt (q - r.2) m'.borrowIndex .up = some d') : d' + R ≤ d := by
+  obtain ⟨-, -, -, -, -, hi, -, -⟩ := repay_some hm
+  rw [hi] at hd'
+  obtain ⟨-, hbook⟩ := book_spec hd hr
+  rcases hbook with ⟨-, rfl⟩ | ⟨-, -, hpq, hlo, -, -⟩
+  · simp only [Nat.sub_self] at hd'
+    obtain rfl := toDebt_zero_up hd'
+    omega
+  set i := m.borrowIndex
+  have cd := (ceil_bounds ray_pos (toDebt_up hd)).1
+  have cd' := (ceil_bounds ray_pos (toDebt_up hd')).2
+  have e : (q - r.2) * i + r.2 * i = q * i := by rw [← Nat.add_mul, Nat.sub_add_cancel hpq]
+  have : (d' + R) * RAY < (d + 1) * RAY := by
+    rw [Nat.add_mul, Nat.succ_mul]
+    omega
+  exact Nat.lt_succ_iff.mp (Nat.lt_of_mul_lt_mul_right this)
+
 /-! ## Q2, Q3 -/
 
 theorem lendersLoseOnlyRounding : LendersLoseOnlyRounding triptychLiquidation := by
   intro m q C D o P unit pen maxRepay U b C' D' ε hL
-  obtain ⟨d, Dd, s, R, r, m', d', Dd', hU, hpen, -, hd, hDd, rfl, hb, hl, hr, hm, hd', hDd', rfl, hC'⟩ := hL
+  obtain ⟨d, Dd, cap, s, R, r, m', d', Dd', hU, hpen, -, hd, hDd, rfl, hb, -, hl, hr, hm, hd', hDd', rfl, hC'⟩ := hL
   obtain ⟨-, -, b', hb', hs⟩ := liquidate_some hl
   rw [show triptychLiquidation.bearable = bearable from rfl, hb'] at hb
   obtain rfl := (Option.some.inj hb).symm
   obtain ⟨hmin, -, -⟩ := bearable_spec hb' hpen
   obtain ⟨hu, hsU, hRle, hv⟩ := seize_spec hs hmin
-  obtain ⟨-, hd'le⟩ := debt_left hd (le_trans hRle (min_le_right _ _)) hr hm hd'
+  have hd'le : (d' : ℚ) ≤ d - R + debtPrice m + 2 := by
+    have : ((d' + R : ℕ) : ℚ) ≤ d := by exact_mod_cast book_left hd (le_trans hRle (min_le_right _ _)) hr hm hd'
+    have hpr : (0 : ℚ) ≤ debtPrice m := by unfold debtPrice; positivity
+    push_cast at this
+    linarith
   have cD := (ceil_bounds hu (mulDivUp_spec hDd).2).1
   have cD' := (ceil_bounds hu (mulDivUp_spec hDd').2).2
   have hv' := seized_value hu hv
@@ -227,7 +291,7 @@ theorem lendersLoseOnlyRounding : LendersLoseOnlyRounding triptychLiquidation :=
 theorem coveredStaysCovered : CoveredStaysCovered triptychLiquidation := by
   intro m q C D o P unit pen maxRepay U b C' D' ε hL hcov hdust
   have q2 := lendersLoseOnlyRounding m q C D o P unit pen maxRepay U b C' D' ε hL
-  obtain ⟨-, -, -, -, -, -, -, -, -, hpen, -, -, -, -, hb, -⟩ := hL
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, hpen, -, -, -, -, hb, -⟩ := hL
   obtain ⟨hmin, -, hcap⟩ := bearable_spec hb hpen
   have hbD := hcap hcov
   have w0 : (0 : ℚ) < WAD := by exact_mod_cast wad_pos
@@ -337,6 +401,17 @@ theorem seize_ok {U C R P unit b : ℕ} (hu : 0 < unit) (hP : 0 < P) (hC : 0 < C
   · exact ⟨_, _, rfl, hR, le_refl _⟩
   · exact ⟨_, _, rfl, hR, le_refl _⟩
 
+/-- A liquidation's booking of less than the whole debt, from its steps. -/
+theorem book_partial {m : Market} {q R d c x : ℕ} (hq : q ≠ 0) (hR : R ≠ 0) (hdR : ¬d ≤ R)
+    (hd : toDebt q m.borrowIndex .up = some d) (hp : toPrincipal R m.borrowIndex .up = some c)
+    (hx : toDebt c m.borrowIndex .up = some x) : liquidationRepayAmounts m q R = some (x, c) := by
+  -- witnesses, not a rewrite with `hp`: the kernel runs out of memory re-checking that one
+  unfold liquidationRepayAmounts
+  simp only [Option.bind_eq_bind, Option.bind_eq_some_iff]
+  refine ⟨(), require_ok hq, d, hd, ?_⟩
+  simp only [hdR, ↓reduceIte, Option.bind_eq_some_iff, Option.pure_def, Option.some.injEq]
+  exact ⟨(), require_ok hR, c, hp, x, hx, rfl⟩
+
 theorem dustNeverBlocks : DustNeverBlocks triptychLiquidation := by
   intro m q C o P unit pen U d Dd hq0 hqS hS hi1 hAsup hsupd hd hDd hC hP hu hpen hpenMax hC120 hD120 hU120 hu120
   set i := m.borrowIndex with hi
@@ -353,27 +428,164 @@ theorem dustNeverBlocks : DustNeverBlocks triptychLiquidation := by
   have hl : triptychLiquidation.liquidate C (Dd + o) d P unit pen d U = some (s, R) := by
     simp only [Liquidation.liquidate, triptychLiquidation, require_ok hC.ne', require_ok hd0.ne', min_self,
       Option.bind_eq_bind, Option.bind_some, hb, hs]
+  -- the whole debt isn't cut
+  have hcut : triptychLiquidation.cutOffer m q d = some d := by
+    simp only [triptychLiquidation, wholePrincipal, ← hi, hd, Option.bind_eq_bind, Option.bind_some, lt_irrefl,
+      ↓reduceIte, Option.pure_def]
   have hsup : m.totalSupplyAssets + R < U128 := by omega
   by_cases hdR : d ≤ R
   · obtain rfl : R = d := le_antisymm hRd hdR
-    have hr : repayAmounts m q R = some (R, q) := by
-      simp only [repayAmounts, require_ok hq0.ne', ← hi, hd, Option.bind_eq_bind, Option.bind_some, le_refl,
-        ↓reduceIte, Option.pure_def]
+    have hr : liquidationRepayAmounts m q R = some (R, q) := by
+      simp only [liquidationRepayAmounts, require_ok hq0.ne', ← hi, hd, Option.bind_eq_bind, Option.bind_some,
+        le_refl, ↓reduceIte, Option.pure_def]
     obtain ⟨m', hm⟩ := repay_ok hqS hS hAsup hsup
-    exact ⟨s, R, (R, q), m', hl, hr, hm⟩
-  · -- repaying less than the debt clears less principal than the position's
-    set c := R * RAY / i with hc
-    have hcq : c < q := by
-      refine (Nat.div_lt_iff_lt_mul hi0).mpr ?_
+    exact ⟨R, s, R, (R, q), m', hcut, hl, hr, hm⟩
+  · -- repaying less than the debt clears principal worth it, rounded up, at most the position's
+    have hRq : R * RAY < q * i := by
       have h1 : (R + 1) * RAY ≤ d * RAY := Nat.mul_le_mul_right _ (by omega)
       rw [Nat.succ_mul] at h1
       omega
-    have hcu : R * RAY / i < U256 := by have := u128_lt_u256; omega
-    have hp : toPrincipal R i .down = some c := mulDiv_ok hi0 hcu
-    have hr : repayAmounts m q R = some (R, c) := by
-      simp only [repayAmounts, require_ok hq0.ne', ← hi, hd, Option.bind_eq_bind, Option.bind_some, hdR,
-        ↓reduceIte, require_ok (show R ≠ 0 by omega), hp, Option.pure_def]
-    obtain ⟨m', hm⟩ := repay_ok (show c ≤ m.totalBorrowPrincipal by omega) hS hAsup hsup
-    exact ⟨s, R, (R, c), m', hl, hr, hm⟩
+    obtain ⟨c, hc⟩ : ∃ c, c = (R * RAY + i - 1) / i := ⟨_, rfl⟩
+    have cc := ceil_bounds hi0 hc
+    have hcq : c ≤ q := by
+      by_contra h
+      have : (q + 1) * i ≤ c * i := Nat.mul_le_mul_right _ (by omega)
+      rw [Nat.succ_mul] at this
+      omega
+    obtain ⟨x, hx⟩ : ∃ x, x = (c * i + RAY - 1) / RAY := ⟨_, rfl⟩
+    have cx := ceil_bounds ray_pos hx
+    have hxd : x ≤ d := by
+      have : x * RAY < (d + 1) * RAY := by
+        rw [Nat.succ_mul]
+        have : c * i ≤ q * i := Nat.mul_le_mul_right _ hcq
+        omega
+      exact Nat.lt_succ_iff.mp (Nat.lt_of_mul_lt_mul_right this)
+    have hu := u128_lt_u256
+    have hp : toPrincipal R i .up = some c := by rw [hc]; exact mulDivUp_ok hi0 (by rw [← hc]; omega)
+    have hx' : toDebt c i .up = some x := by rw [hx]; exact mulDivUp_ok ray_pos (by rw [← hx]; omega)
+    have hR0 : R ≠ 0 := by omega
+    have hr : liquidationRepayAmounts m q R = some (x, c) := book_partial hq0.ne' hR0 hdR hd hp hx'
+    obtain ⟨m', hm⟩ := repay_ok (show c ≤ m.totalBorrowPrincipal by omega) hS hAsup
+      (show m.totalSupplyAssets + x < U128 by omega)
+    exact ⟨d, s, R, (x, c), m', hcut, hl, hr, hm⟩
+
+/-! ## Q5, Q6: a liquidation pays for what it clears -/
+
+theorem liquidate_offer_pos {C D d P unit pen maxRepay U s R : ℕ}
+    (h : triptychLiquidation.liquidate C D d P unit pen maxRepay U = some (s, R)) : 0 < min maxRepay d := by
+  by_contra h0
+  have h0 : min maxRepay d = 0 := by omega
+  by_cases hC : C = 0
+  · simp [Liquidation.liquidate, require, hC] at h
+  by_cases hd : d = 0
+  · simp [Liquidation.liquidate, require, hd] at h
+  simp [Liquidation.liquidate, require, hC, hd, h0] at h
+
+/-- A seize of a positive repayment against collateral repays something, and at most what was offered. -/
+theorem seize_repaid {U C R P unit b s R' : ℕ} (h : seize U C R P unit b = some (s, R')) (hC : 0 < C)
+    (hR : 0 < R) : 0 < R' ∧ R' ≤ R := by
+  simp only [seize, Option.pure_def, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+  obtain ⟨rUsd, hr, x, -, h⟩ := h
+  obtain ⟨hu, -⟩ := mulDiv_spec hr
+  split_ifs at h
+  · simp only [Option.bind_eq_some_iff, Option.some.injEq, Prod.mk.injEq] at h
+    obtain ⟨atMin, ha, cov, hc, -, rfl⟩ := h
+    obtain ⟨-, ha⟩ := mulDivUp_spec ha
+    obtain ⟨hP, hc⟩ := mulDivUp_spec hc
+    have ha0 := ceil_pos (by unfold MIN_INCENTIVE; norm_num) ha (Nat.mul_pos hC wad_pos)
+    have hc0 := ceil_pos hP hc (Nat.mul_pos ha0 hu)
+    split_ifs <;> omega
+  · simp only [Option.bind_eq_some_iff, Option.some.injEq, Prod.mk.injEq] at h
+    obtain ⟨-, -, -, rfl⟩ := h
+    omega
+
+/-- The cut keeps an offer of the whole debt or more; an offer under it becomes what principal `p` owes, rounded
+down, with `p` worth at most the offer. -/
+theorem cut_spec {m : Market} {q a c d : ℕ} (hd : toDebt q m.borrowIndex .up = some d)
+    (h : wholePrincipal m q a = some c) :
+    (d ≤ a ∧ c = a) ∨ ∃ p, p * m.borrowIndex ≤ a * RAY ∧ c * RAY ≤ p * m.borrowIndex := by
+  simp only [wholePrincipal, hd, Option.bind_eq_bind, Option.bind_some, Option.pure_def] at h
+  split_ifs at h with hlt
+  · right
+    simp only [Option.bind_eq_some_iff] at h
+    obtain ⟨p, hp, hc⟩ := h
+    obtain ⟨hi, hp⟩ := toPrincipal_down hp
+    obtain ⟨-, hc⟩ := mulDiv_spec (show mulDiv p m.borrowIndex RAY = some c from hc)
+    exact ⟨p, (floor_bounds hi hp).1, (floor_bounds ray_pos hc).1⟩
+  · exact Or.inl ⟨Nat.le_of_not_lt hlt, (Option.some.inj h).symm⟩
+
+theorem liquidationClearsDebt : LiquidationClearsDebt triptychLiquidation := by
+  intro m q d C D P unit pen a U cap s R r hd hcut hl hr
+  have hpos := liquidate_offer_pos hl
+  obtain ⟨hC, -, b, -, hs⟩ := liquidate_some hl
+  obtain ⟨hR0, hRle⟩ := seize_repaid hs (Nat.pos_of_ne_zero hC) hpos
+  have hRc : R ≤ cap := le_trans hRle (min_le_left _ _)
+  have hcap := cut_spec hd hcut
+  obtain ⟨hq, hbook⟩ := book_spec hd hr
+  set i := m.borrowIndex
+  -- the cut is at most the offer
+  have hca : cap ≤ a := by
+    rcases hcap with ⟨-, rfl⟩ | ⟨p, hp1, hp2⟩
+    · exact le_refl _
+    · exact Nat.le_of_mul_le_mul_right (le_trans hp2 hp1) ray_pos
+  rcases hbook with ⟨hdR, rfl⟩ | ⟨-, -, hpq, hlo, hup, hhi⟩
+  · exact ⟨hq, by dsimp only; omega⟩
+  refine ⟨?_, ?_⟩
+  · rcases Nat.eq_zero_or_pos r.2 with h0 | h0
+    · rw [h0, Nat.zero_mul] at hlo
+      have := Nat.mul_pos hR0 ray_pos
+      omega
+    · exact h0
+  rcases hcap with ⟨hda, rfl⟩ | ⟨p, hp1, hp2⟩
+  · -- no cut: the principal cleared is at most the position's, so the charge is at most the debt
+    have cd := (ceil_bounds ray_pos (toDebt_up hd)).1
+    have : r.2 * i ≤ q * i := Nat.mul_le_mul_right _ hpq
+    have : r.1 * RAY < (d + 1) * RAY := by rw [Nat.succ_mul]; omega
+    have := Nat.lt_succ_iff.mp (Nat.lt_of_mul_lt_mul_right this)
+    omega
+  · -- cut: the principal cleared is at most the whole principal the offer buys
+    have h3 : R * RAY ≤ cap * RAY := Nat.mul_le_mul_right _ hRc
+    have hr2p : r.2 ≤ p := by
+      by_contra hlt
+      have : (p + 1) * i ≤ r.2 * i := Nat.mul_le_mul_right _ (by omega)
+      rw [Nat.succ_mul] at this
+      omega
+    have h4 : r.2 * i ≤ p * i := Nat.mul_le_mul_right _ hr2p
+    have : r.1 * RAY < (a + 1) * RAY := by rw [Nat.succ_mul]; omega
+    exact Nat.lt_succ_iff.mp (Nat.lt_of_mul_lt_mul_right this)
+
+/-- Q5: the units seized are worth at most what was repaid × the penalty (Q1), the booking clears at least what was
+repaid (`book_left`), and the debts in USD fall by that, less 10^-18 USD of rounding. -/
+theorem borrowerPaysForWhatIsCleared : BorrowerPaysForWhatIsCleared triptychLiquidation := by
+  intro m q C D o P unit pen a U b C' D' ε hL
+  obtain ⟨d, Dd, cap, s, R, r, m', d', Dd', hU, hpen, -, hd, hDd, rfl, hb, -, hl, hr, hm, hd', hDd', rfl, hC'⟩ := hL
+  obtain ⟨-, -, b', hb', hs⟩ := liquidate_some hl
+  rw [show triptychLiquidation.bearable = bearable from rfl, hb'] at hb
+  obtain rfl := (Option.some.inj hb).symm
+  obtain ⟨hmin, -, -⟩ := bearable_spec hb' hpen
+  obtain ⟨hu, hsU, hRle, hv⟩ := seize_spec hs hmin
+  have hleft : ((d' + R : ℕ) : ℚ) ≤ d := by
+    exact_mod_cast book_left hd (le_trans hRle (min_le_right _ _)) hr hm hd'
+  have cD : ((d * P : ℕ) : ℚ) ≤ ((Dd * unit : ℕ) : ℚ) := by
+    exact_mod_cast (ceil_bounds hu (mulDivUp_spec hDd).2).1
+  have cD' : ((Dd' * unit : ℕ) : ℚ) < ((d' * P + unit : ℕ) : ℚ) := by
+    exact_mod_cast (ceil_bounds hu (mulDivUp_spec hDd').2).2
+  have hv' := seized_value hu hv
+  have u0 : (0 : ℚ) < unit := by exact_mod_cast hu
+  have hP : (0 : ℚ) ≤ P := Nat.cast_nonneg P
+  push_cast at hleft cD cD'
+  -- what the repayment is worth is at most the debts cleared, plus 10^-18 USD
+  have key : (R : ℚ) * P / unit ≤ (Dd : ℚ) - Dd' + 1 := by
+    have h4 : ((d' : ℚ) + R) * P ≤ d * P := mul_le_mul_of_nonneg_right hleft hP
+    rw [div_le_iff₀ u0]
+    nlinarith
+  have e4 : ((U - s : ℕ) : ℚ) * C / U = C - s * C / U := by
+    rw [Nat.cast_sub hsU]; field_simp
+  rw [e4] at hC'
+  have hk : (0 : ℚ) ≤ (b : ℚ) / WAD := by positivity
+  have e6 : (R : ℚ) * P / unit * b / WAD = (b : ℚ) / WAD * (R * P / unit) := by ring
+  have h5 := mul_le_mul_of_nonneg_left key hk
+  push_cast
+  nlinarith
 
 end Triptych.Proofs

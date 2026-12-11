@@ -21,7 +21,8 @@ import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {Test} from "forge-std/Test.sol";
 
 /// @notice UniswapV4Adapter on Uniswap v4's real PoolManager (no fork), in a dynamic-fee pool whose hook has every
-///         permission the adapter takes: which hooks it takes, and that a hook it takes never runs in a liquidity call
+///         permission the adapter takes: which hooks it takes, and that a hook it takes never runs in a removal or fee
+///         collection
 abstract contract UniswapV4HooksTest is Test {
     address constant ALICE = address(0xA11CE);
     address constant BOB = address(0xB0B);
@@ -61,17 +62,15 @@ abstract contract UniswapV4HooksTest is Test {
                         Which hooks it takes
         ================================================  */
 
-    function test_liquidityFlagsAreTheSixLiquidityPermissions() public view {
-        // Bits 11-8 (before and after an add, before and after a removal) and bits 1-0 (their return deltas)
-        assertEq(adapter.LIQUIDITY_FLAGS(), 0x0F03);
+    function test_liquidityFlagsAreTheFourBlockedPermissions() public view {
+        // Bits 9-8 (before and after a removal) and bits 1-0 (add and removal return deltas)
+        assertEq(adapter.LIQUIDITY_FLAGS(), 0x0303);
         assertEq(adapter.LIQUIDITY_FLAGS() & SWAP_HOOK_FLAGS, 0);
         assertEq(adapter.LIQUIDITY_FLAGS() | SWAP_HOOK_FLAGS, Hooks.ALL_HOOK_MASK);
     }
 
     function test_rejectsEachLiquidityPermission() public {
-        uint160[6] memory flags = [
-            Hooks.BEFORE_ADD_LIQUIDITY_FLAG,
-            Hooks.AFTER_ADD_LIQUIDITY_FLAG,
+        uint160[4] memory flags = [
             Hooks.BEFORE_REMOVE_LIQUIDITY_FLAG,
             Hooks.AFTER_REMOVE_LIQUIDITY_FLAG,
             Hooks.AFTER_ADD_LIQUIDITY_RETURNS_DELTA_FLAG,
@@ -106,16 +105,17 @@ abstract contract UniswapV4HooksTest is Test {
     }
 
     /*  ================================================
-                  A hook it takes never runs for it
+                 A hook it takes never runs on exits
         ================================================  */
 
-    function test_hookRunsInSwapsAndNeverInALiquidityCall() public {
+    function test_hookRunsInAddsAndSwapsAndNeverInARemoval() public {
         uint256 calls = hook.calls();
         assertGt(calls, 0, "the hook ran when the pool was created");
 
         uint256 id = _open(ALICE);
         _increase(ALICE, id);
-        assertEq(hook.calls(), calls, "an open or an add called the hook");
+        assertEq(hook.calls(), calls + 4, "open and add each ran before and after add-liquidity");
+        calls = hook.calls();
 
         _trade();
         assertGt(hook.calls(), calls, "the hook runs in swaps");
@@ -140,14 +140,18 @@ abstract contract UniswapV4HooksTest is Test {
         positionManager.borrow(BOB, bobId, Currency.wrap(address(usdc)), borrowed, BOB);
         _trade();
 
-        // From here the hook reverts in every call it gets: nobody can trade in the pool
+        // From here the hook reverts in every call it gets: nobody can trade or add liquidity in the pool
         hook.setHostile(true);
         vm.expectRevert();
         poolUser.swap(key, true, _native() ? 1e15 : 1e6);
 
-        // Opens, adds and fee collections go on
-        _open(CAROL);
-        _increase(ALICE, aliceId);
+        // New opens and adds revert, while fee collections, liquidations and redeems go on
+        bytes memory data = handler.mintDataFor(RANGE, LIQUIDITY);
+        _fund(data);
+        vm.expectRevert();
+        vm.prank(CAROL);
+        positionManager.open(address(adapter), CAROL, CAROL, data);
+
         vm.prank(ALICE);
         (uint256 fee0, uint256 fee1) = adapter.collectFees(ALICE, aliceId, ALICE);
         assertGt(fee0 + fee1, 0, "fees earned before the hook turned are paid");

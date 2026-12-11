@@ -9,10 +9,13 @@ import {SafeTransferLib} from "solady/utils/SafeTransferLib.sol";
 /**
  *  @title  RewardLedger
  *  @author Triptych
- *  @notice Each holder's share of a position's rewards, as FeeLedger does for fees: a checkpoint per (account,
- *          position), at the position's reward growth per unit at every change of the account's units. Only what
- *          the DEX paid is booked: what it would pay now (`rewardGrowth`) is a view, never credited, so a reward the
- *          DEX cancels was never owed to anyone. Rewards not yet paid at a seize go with the seized units.
+ *  @notice Extension of `HeldFeesAdapter` that tracks per-holder incentive rewards (e.g., gauge emissions) alongside
+ *          swap fees using per-(account, lpId) checkpoints.
+ *          - Cash-basis accounting: Only rewards actually received by the adapter are booked into `rewardGrowthX128`
+ *            and `positionRewards[lpId]`. Unclaimed DEX rewards are previewed in `rewardGrowth` / `rewardsOwed` only,
+ *            so forfeited or cancelled emissions are never credited as owed.
+ *          - Isolation & seizes: Payouts for a position are capped at its own `positionRewards[lpId]` so one position
+ *            can never draw from another's rewards. On a seize, unclaimed rewards move pro-rata with the seized units.
  */
 abstract contract RewardLedger is HeldFeesAdapter {
     using SafeTransferLib for address;

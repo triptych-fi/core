@@ -11,7 +11,7 @@ import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {IUnlockCallback} from "@uniswap/v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {LPFeeLibrary} from "@uniswap/v4-core/src/libraries/LPFeeLibrary.sol";
-import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
+import {BalanceDelta, BalanceDeltaLibrary} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
 import {BeforeSwapDelta, toBeforeSwapDelta} from "@uniswap/v4-core/src/types/BeforeSwapDelta.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
@@ -183,25 +183,27 @@ contract AttackHook is IHooks, IUnlockCallback {
         return IHooks.afterDonate.selector;
     }
 
-    /// @dev The PoolManager calls none of these at an address without their permissions
-    function beforeAddLiquidity(address, PoolKey calldata, ModifyLiquidityParams calldata, bytes calldata)
+    function beforeAddLiquidity(address sender, PoolKey calldata key, ModifyLiquidityParams calldata, bytes calldata)
         external
-        pure
         returns (bytes4)
     {
-        revert LiquidityCallback();
+        if (address(pm) != address(0)) _attack(sender, key, _next());
+        return IHooks.beforeAddLiquidity.selector;
     }
 
     function afterAddLiquidity(
-        address,
-        PoolKey calldata,
+        address sender,
+        PoolKey calldata key,
         ModifyLiquidityParams calldata,
         BalanceDelta,
         BalanceDelta,
         bytes calldata
-    ) external pure returns (bytes4, BalanceDelta) {
-        revert LiquidityCallback();
+    ) external returns (bytes4, BalanceDelta) {
+        if (address(pm) != address(0)) _attack(sender, key, _next());
+        return (IHooks.afterAddLiquidity.selector, BalanceDeltaLibrary.ZERO_DELTA);
     }
+
+    /// @dev The PoolManager calls neither of these at an address without their permissions
 
     function beforeRemoveLiquidity(address, PoolKey calldata, ModifyLiquidityParams calldata, bytes calldata)
         external

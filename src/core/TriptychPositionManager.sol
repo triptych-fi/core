@@ -13,6 +13,7 @@ import {CurrencyDelta} from "../libraries/CurrencyDelta.sol";
 import {HealthLogic} from "../libraries/HealthLogic.sol";
 import {LiquidationLogic} from "../libraries/LiquidationLogic.sol";
 import {LockLogic} from "../libraries/LockLogic.sol";
+import {Market, Rounding} from "../libraries/Market.sol";
 import {NonzeroDeltaCount} from "../libraries/NonzeroDeltaCount.sol";
 import {PositionId} from "../libraries/PositionId.sol";
 
@@ -26,11 +27,14 @@ import {SafeCastLib} from "solady/utils/SafeCastLib.sol";
 /**
  *  @title  TriptychPositionManager
  *  @author Triptych
- *  @notice The borrowers' side of one Triptych deployment. Every DEX position opened through it is an ERC-6909 id whose
- *          non-transferable units borrow from the paired TriptychMarketManager. Health is enforced after risk-increasing
- *          actions, on redeem, at the end of `unlock()`, and in liquidations, by what the position's adapter says the
- *          units hold at the oracle's price and the four stress corners. Invariant: totalSupply(id) ==
- *          adapterOf(id).units(id).
+ *  @notice Borrower-facing core of a Triptych deployment, managing LP collateral positions across registered adapters.
+ *          - Positions: Each opened DEX position is represented as a non-transferable ERC-6909 token ID whose units
+ *            mirror the adapter's liquidity (`totalSupply(id) == adapterOf(id).units(id)`).
+ *          - Borrowing & health: Positions borrow from the paired `TriptychMarketManager`. Health is checked after
+ *            borrows, redemptions, and at the end of `unlock()` using the adapter's holdings at the oracle spot price
+ *            and four stress-test price corners.
+ *          - Flash locks & liquidations: `unlock()` defers health checks and debt settlement until the callback ends,
+ *            enabling atomic leveraged opens, deleveraging, and capital-free liquidations (`liquidate` / `settle`).
  */
 contract TriptychPositionManager is ITriptychPositionManager, TriptychCore {
     using SafeCastLib for uint256;
@@ -46,13 +50,13 @@ contract TriptychPositionManager is ITriptychPositionManager, TriptychCore {
     /// @inheritdoc ITriptychPositionManager
     mapping(uint256 index => address) public override adapterAt;
 
-    /// @dev An adapter's index plus one: 0 is not one of the set's
+    /// @dev Adapter index + 1 (0 means the adapter is not registered in this deployment)
     mapping(address adapter => uint256) internal _adapterNumber;
 
-    /// @dev The count of the last position each adapter opened: its ids count 1, 2, 3, … under its index
+    /// @dev Sequential position counter per adapter index; position IDs are packed as `(adapterIndex, 1..N)`
     mapping(uint256 adapterIndex => uint256) internal _positionCount;
 
-    /// @dev Who called `unlock()`, zero outside a lock: only it liquidates and settles inside
+    /// @dev Active `unlock()` caller (address(0) outside a lock); only the active locker may call `liquidate` or `settle`
     address internal transient _locker;
 
     /*  ================================================
@@ -83,17 +87,17 @@ contract TriptychPositionManager is ITriptychPositionManager, TriptychCore {
                             ERC-6909
         ================================================  */
 
-    /// @notice Always reverts: units don't transfer
+    /// @notice Always reverts: position units are non-transferable
     function transfer(address, uint256, uint256) public pure override(ERC6909, IERC6909) returns (bool) {
         revert NonTransferable();
     }
 
-    /// @notice Always reverts: units don't transfer
+    /// @notice Always reverts: position units are non-transferable
     function transferFrom(address, address, uint256, uint256) public pure override(ERC6909, IERC6909) returns (bool) {
         revert NonTransferable();
     }
 
-    /// @notice Always reverts: units have no allowances. Operators (`setOperator`) still act for an account
+    /// @notice Always reverts: position units have no ERC-6909 allowances (use `setOperator` to delegate management)
     function approve(address, uint256, uint256) public pure override(ERC6909, IERC6909) returns (bool) {
         revert NonTransferable();
     }
@@ -102,11 +106,13 @@ contract TriptychPositionManager is ITriptychPositionManager, TriptychCore {
                            MODIFIERS
         ================================================  */
 
+    /// @dev Allows only `account` itself or an approved ERC-6909 operator for `account`
     modifier onlyAuthorized(address account) {
         _requireAuthorized(account);
         _;
     }
 
+    /// @dev Allows only the active `unlock()` callback caller
     modifier onlyLocker() {
         _requireLocker();
         _;
@@ -144,7 +150,7 @@ contract TriptychPositionManager is ITriptychPositionManager, TriptychCore {
         onlyAuthorized(account)
         returns (uint256 unitsAdded, uint256 used0, uint256 used1)
     {
-        // Holders only: units exist only for opened ids, and a non-holder's fee snapshot can be stale
+        // Restrict to existing holders: guarantees `id` is already opened and avoids minting onto a stale fee checkpoint
         uint256 balance = balanceOf(account, id);
         if (balance == 0) revert NotAHolder(account, id);
 
@@ -194,11 +200,11 @@ contract TriptychPositionManager is ITriptychPositionManager, TriptychCore {
         address adapter = adapterOf(id);
         if (adapter == address(0) || id.number() == 0) revert PositionNotFound(id);
         if (_isOpened(id)) {
-            // An opened position: both its tokens must still be collateral
+            // Position already exists: verify both underlying pool tokens are still listed as collateral
             (address token0, address token1) = ITriptychAdapter(adapter).tokens(id);
             ITriptychRiskConfig(riskConfig).requireListed(Currency.wrap(token0), Currency.wrap(token1));
         } else if (_locker == address(0)) {
-            // Only inside a lock may it borrow for an id NOT opened yet
+            // Borrowing against a not-yet-opened ID is only allowed inside `unlock()` (e.g., leveraged open or flash borrow)
             revert PositionNotFound(id);
         }
         principal = marketManager().borrow(adapter, account, id, asset, assets, to);
@@ -232,9 +238,20 @@ contract TriptychPositionManager is ITriptychPositionManager, TriptychCore {
         onlyLocker
         returns (uint256 seizedUnits, uint256 repaid, uint256 fee)
     {
+        // Disallow liquidating a position that already has a deferred health check pending in this lock
         if (LockLogic.isDeferred(borrower, id)) revert CheckPending(borrower, id);
 
         _requirePosition(id);
+
+        // An offer under the whole debt buys whole units of principal: what it buys of them, rounded down, prices the
+        // seize; the market then clears that principal and charges what it owes, rounded up, at most a wei more and
+        // never over the offer. One worth under a unit is 0 and reverts, so no seize leaves the debt as it was. An
+        // offer of the whole debt or more is left as it is
+        if (maxRepayAssets < marketManager().debtOf(borrower, id, asset)) {
+            uint256 index = marketManager().borrowIndex(asset);
+            maxRepayAssets =
+                Market.toDebt(Market.toPrincipal(maxRepayAssets, index, Rounding.Down), index, Rounding.Down);
+        }
 
         uint256 repayAssets;
         (seizedUnits, repayAssets, fee) = LiquidationLogic.liquidate(
@@ -249,7 +266,8 @@ contract TriptychPositionManager is ITriptychPositionManager, TriptychCore {
         );
         LockLogic.markLiquidated(borrower, id);
 
-        // Owed until `settle` pays it: the seized units can fund it, and unlock() ends only once it's paid
+        // Record debt reduction immediately and debit the locker's transient delta; `unlock()` requires `settle()` to
+        // cover `repaid + fee` before the lock exits (seized units may be redeemed inside the callback to fund it)
         repaid = marketManager().repayFor(borrower, id, asset, repayAssets, fee);
         _accountDelta(asset, -(repaid + fee).toInt256());
 
@@ -257,8 +275,7 @@ contract TriptychPositionManager is ITriptychPositionManager, TriptychCore {
 
         emit Liquidate(borrower, id, asset, receiver, seizedUnits, repaid, fee);
 
-        // Taking the last unit leaves the rest of the debt with nothing behind it: written off now. A liquidation
-        // that stops short leaves the loss waiting
+        // If the borrower's last collateral unit was seized and debt remains, socialize the bad debt immediately
         if (balanceOf(borrower, id) == 0 && marketManager().hasDebt(borrower, id)) {
             marketManager().writeOff(borrower, id);
         }
@@ -280,6 +297,7 @@ contract TriptychPositionManager is ITriptychPositionManager, TriptychCore {
 
         uint256 units = balanceOf(borrower, id);
         if (units != 0) {
+            // Only write off when remaining collateral has zero oracle value; sweep any dust units to protocol reserves
             if (HealthLogic.collateralValue(_modules(id), id, units, totalSupply(id)) != 0) {
                 revert CollateralRemaining();
             }
@@ -322,19 +340,21 @@ contract TriptychPositionManager is ITriptychPositionManager, TriptychCore {
                             INTERNAL
         ================================================  */
 
-    /// @dev What a health check of position `id` reads
+    /// @dev Bundles the external module addresses needed to evaluate health or liquidation for position `id`
     function _modules(uint256 id) internal view returns (HealthLogic.Modules memory) {
         return HealthLogic.Modules({
             oracle: oracle, riskConfig: riskConfig, marketManager: address(marketManager()), adapter: adapterOf(id)
         });
     }
 
+    /// @dev Returns the 0-based adapter index, reverting if `adapter` is not registered
     function _indexOf(address adapter) internal view returns (uint256) {
         uint256 number = _adapterNumber[adapter];
         if (number == 0) revert UnknownAdapter(adapter);
         return number - 1;
     }
 
+    /// @dev True if `id` has been opened via `open()` (non-zero sequence number within its adapter's count)
     function _isOpened(uint256 id) internal view returns (bool) {
         uint256 count = id.number();
         return count != 0 && count <= _positionCount[id.adapterIndex()];
@@ -352,7 +372,8 @@ contract TriptychPositionManager is ITriptychPositionManager, TriptychCore {
         if (!_isOpened(id)) revert PositionNotFound(id);
     }
 
-    /// @dev No debt passes before the position check: a flash borrow repaid in its lock never opens one
+    /// @dev Enforces solvency for `(account, id)`. Positions with zero debt pass immediately (allowing flash borrows
+    ///      that are repaid within the same `unlock()` without ever opening a position)
     function _requireHealthy(address account, uint256 id) internal view {
         (Currency asset0, uint256 amount0, Currency asset1, uint256 amount1) = marketManager().debts(account, id);
         if (asset0.isAddressZero()) return;
@@ -364,14 +385,14 @@ contract TriptychPositionManager is ITriptychPositionManager, TriptychCore {
         );
     }
 
-    /// @dev Inside a lock the check waits for the lock's end
+    /// @dev Checks health immediately outside a lock, or queues `(account, id)` for verification when `unlock()` ends
     function _requireHealthyOrDefer(address account, uint256 id) internal {
         if (_locker != address(0)) LockLogic.defer(account, id);
         else _requireHealthy(account, id);
     }
 
-    /// @dev Adds `delta` to what the caller of `unlock` owes in `asset`: a liquidation's repayment and fee take it
-    ///      below zero, `settle` pays it back, never past zero
+    /// @dev Updates the locker's transient settlement delta for `asset`: `liquidate` debits it negative and `settle`
+    ///      credits it back toward zero (overpaying past zero reverts)
     function _accountDelta(Currency asset, int256 delta) internal {
         if (delta == 0) return;
 
@@ -382,6 +403,7 @@ contract TriptychPositionManager is ITriptychPositionManager, TriptychCore {
         else if (previous == 0) NonzeroDeltaCount.increment();
     }
 
+    /// @dev Finalizes `unlock()`: requires all liquidation deltas to be settled and every deferred position to be healthy
     function _runDeferredChecks() internal {
         if (NonzeroDeltaCount.read() != 0) revert CurrencyNotSettled();
 
@@ -395,8 +417,8 @@ contract TriptychPositionManager is ITriptychPositionManager, TriptychCore {
         LockLogic.clearDeferred();
     }
 
-    /// @dev The adapter moves the seized units' fee bookmark first, reading only: a poke collects both pool tokens, so
-    ///      a paused token or a call from inside the DEX's own lock would block the liquidation
+    /// @dev Transfers seized units from `from` to `to`, updating the adapter's fee/reward bookmarks first without
+    ///      collecting tokens (so a paused token or active DEX lock cannot block liquidation)
     function _seizeMove(address from, uint256 id, address to, uint256 units) internal {
         ITriptychAdapter(adapterOf(id)).seize(id, from, to, balanceOf(to, id), units);
         _transfer(from, to, id, units);

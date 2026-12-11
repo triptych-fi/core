@@ -324,6 +324,13 @@ def seizeRoundsUp : Liquidation :=
 /-- The penalty is never shrunk to what the position can bear. -/
 def bearableUncapped : Liquidation := { triptychLiquidation with bearable := fun _ _ pen => some pen }
 
+/-- The market books a liquidation's repayment as a plain one: the principal cleared rounds down (what CI's v3
+invariant found, 2026-12-10). -/
+def bookRoundsDown : Liquidation := { triptychLiquidation with book := repayAmounts }
+
+/-- The liquidator's offer isn't cut to whole principal. -/
+def offerNotCut : Liquidation := { triptychLiquidation with cutOffer := fun _ _ offer => some offer }
+
 /-- One unit worth 10^-18 USD against a debt of 1 wei at 1 USD: the liquidator takes the unit and repays 0. -/
 theorem q1_rejects_coverableRoundsDown : ¬ LiquidatorTakesNoMore coverableRoundsDown := by
   intro h
@@ -333,13 +340,15 @@ theorem q1_rejects_coverableRoundsDown : ¬ LiquidatorTakesNoMore coverableRound
 /-- The same: the only liquidation repays 0, which the market refuses. -/
 theorem q4_rejects_coverableRoundsDown : ¬ DustNeverBlocks coverableRoundsDown := by
   intro h
-  obtain ⟨s, R, r, m', hl, hr, -⟩ := h ⟨1, 1, RAY⟩ 1 1 0 (10 ^ 18) 1 MIN_INCENTIVE 1 1 (10 ^ 18)
+  obtain ⟨cap, s, R, r, m', hcut, hl, hr, -⟩ := h ⟨1, 1, RAY⟩ 1 1 0 (10 ^ 18) 1 MIN_INCENTIVE 1 1 (10 ^ 18)
     (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
     (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+  rw [show coverableRoundsDown.cutOffer ⟨1, 1, RAY⟩ 1 1 = some 1 by decide] at hcut
+  obtain rfl := (Option.some.inj hcut).symm
   rw [show coverableRoundsDown.liquidate 1 (10 ^ 18 + 0) 1 (10 ^ 18) 1 MIN_INCENTIVE 1 1 = some (1, 0) by decide] at hl
   simp only [Option.some.injEq, Prod.mk.injEq] at hl
   obtain ⟨-, rfl⟩ := hl
-  rw [show repayAmounts ⟨1, 1, RAY⟩ 1 0 = none by decide] at hr
+  rw [show coverableRoundsDown.book ⟨1, 1, RAY⟩ 1 0 = none by decide] at hr
   cases hr
 
 /-- A $10 debt repaid against 100 units worth $70: taking 15 units instead of
@@ -348,9 +357,9 @@ theorem q2_rejects_seizeRoundsUp : ¬ LendersLoseOnlyRounding seizeRoundsUp := b
   intro h
   have := h ⟨10 ^ 7, 9999999, RAY⟩ 9999999 (70 * 10 ^ 18) (9999999 * 10 ^ 12) 0 (10 ^ 18)
     (10 ^ 6) MIN_INCENTIVE 9999999 100 MIN_INCENTIVE 58800000000000000000 0 (7 * 10 ^ 17)
-    ⟨9999999, 9999999 * 10 ^ 12, 15, 9999999, (9999999, 9999999), ⟨10 ^ 7, 0, RAY⟩, 0, 0,
+    ⟨9999999, 9999999 * 10 ^ 12, 9999999, 15, 9999999, (9999999, 9999999), ⟨10 ^ 7, 0, RAY⟩, 0, 0,
       by decide, by decide, by decide, by decide, by decide, rfl, by decide, by decide, by decide, by decide,
-      by decide, by decide, rfl, by norm_num⟩
+      by decide, by decide, by decide, rfl, by norm_num⟩
   norm_num [liquidationRounding, debtPrice, RAY, MIN_INCENTIVE, WAD] at this
 
 /-- A position with collateral 1.1 × its $10 debt repays $8 at the full 1.25 penalty: $1 of collateral is left
@@ -359,11 +368,36 @@ theorem q3_rejects_bearableUncapped : ¬ CoveredStaysCovered bearableUncapped :=
   intro h
   have := h ⟨10 ^ 7, 9999999, RAY⟩ 9999999 10999998900000000000 (9999999 * 10 ^ 12) 0 (10 ^ 18)
     (10 ^ 6) MAX_PENALTY 8000000 1100 MAX_PENALTY 999999900000000000 (1999999 * 10 ^ 12) (9999999 * 10 ^ 9)
-    ⟨9999999, 9999999 * 10 ^ 12, 1000, 8000000, (8000000, 8000000), ⟨10 ^ 7, 1999999, RAY⟩, 1999999,
+    ⟨9999999, 9999999 * 10 ^ 12, 8000000, 1000, 8000000, (8000000, 8000000), ⟨10 ^ 7, 1999999, RAY⟩, 1999999,
       1999999 * 10 ^ 12, by decide, by decide, by decide, by decide, by decide, rfl, by decide, by decide, by decide,
-      by decide, by decide, by decide, rfl, by norm_num⟩
+      by decide, by decide, by decide, by decide, rfl, by norm_num⟩
     (by decide) (by norm_num [liquidationRounding, debtPrice, RAY, MIN_INCENTIVE, MAX_PENALTY, WAD])
   exact absurd this (by decide)
+
+/-- At an index of 1.5, an offer of 2 buys 1 of principal, owing 1: booked as a plain repayment, that 1 clears no
+principal. -/
+theorem q6_rejects_bookRoundsDown : ¬ LiquidationClearsDebt bookRoundsDown := by
+  intro h
+  have := h ⟨100, 10, 15 * 10 ^ 26⟩ 10 15 (100 * 10 ^ 18) (15 * 10 ^ 18) (10 ^ 18) 1 MIN_INCENTIVE 2 100 1 1 1
+    (1, 0) (by decide) (by decide) (by decide) (by decide)
+  exact absurd this.1 (by decide)
+
+/-- At an index of 2, an offer of 1 wei left uncut clears 1 of principal, which owes 2. -/
+theorem q6_rejects_offerNotCut : ¬ LiquidationClearsDebt offerNotCut := by
+  intro h
+  have := h ⟨100, 10, 2 * 10 ^ 27⟩ 10 20 (100 * 10 ^ 18) (20 * 10 ^ 18) (10 ^ 18) 1 MIN_INCENTIVE 1 100 1 1 1
+    (2, 1) (by decide) (by decide) (by decide) (by decide)
+  exact absurd this.2 (by decide)
+
+/-- `q6_rejects_bookRoundsDown`'s liquidation, $1 a wei: it takes a unit worth $1 and the debt stays $15. -/
+theorem q5_rejects_bookRoundsDown : ¬ BorrowerPaysForWhatIsCleared bookRoundsDown := by
+  intro h
+  have := h ⟨100, 10, 15 * 10 ^ 26⟩ 10 (100 * 10 ^ 18) (15 * 10 ^ 18) 0 (10 ^ 18) 1 MIN_INCENTIVE 2 100
+    MIN_INCENTIVE (99 * 10 ^ 18) (15 * 10 ^ 18) 0
+    ⟨15, 15 * 10 ^ 18, 1, 1, 1, (1, 0), ⟨101, 10, 15 * 10 ^ 26⟩, 15, 15 * 10 ^ 18,
+      by decide, by decide, by decide, by decide, by decide, rfl, by decide, by decide, by decide, by decide,
+      by decide, by decide, by decide, rfl, by norm_num⟩
+  norm_num [MIN_INCENTIVE, WAD] at this
 
 /-! ## The liquidation fee -/
 

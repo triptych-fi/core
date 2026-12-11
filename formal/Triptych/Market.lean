@@ -4,8 +4,8 @@ import Triptych.Evm
 # Lending markets
 
 `toShares`/`toAssets` (lender shares) and `toDebt`/`toPrincipal` (a debt is its principal times the market's borrow
-index) are `Market`'s, `addDebt`/`repayAmounts`/`repay`/`reduceDebt` are `BorrowLogic`'s, `writeOff` is
-`TriptychMarketManager._writeOff`; the vectors compare them with the Solidity, reverts included.
+index) are `Market`'s, `addDebt`/`repayAmounts`/`liquidationRepayAmounts`/`repay`/`reduceDebt` are `BorrowLogic`'s,
+`writeOff` is `TriptychMarketManager._writeOff`; the vectors compare them with the Solidity, reverts included.
 
 `Lending` names the conversion each call site makes, so `Spec` can state properties of any wiring and
 `Mutants` can show the statements reject wrong ones. `Pool` and `LendAction` model the lender side as a state
@@ -87,6 +87,17 @@ def repayAmounts (m : Market) (principal assets : Nat) : Option (Nat × Nat) := 
   if debt ≤ assets then pure (debt, principal) else do
     require (assets ≠ 0)
     pure (assets, ← toPrincipal assets m.borrowIndex .down)
+
+/-- `BorrowLogic.liquidationRepayAmounts`: `(assets charged, principal cleared)`. A liquidation's payment under the
+whole debt clears the principal it covers, rounded up, and is charged what that principal owes, rounded up: the
+liquidator bears the rounding. -/
+def liquidationRepayAmounts (m : Market) (principal assets : Nat) : Option (Nat × Nat) := do
+  require (principal ≠ 0)
+  let debt ← toDebt principal m.borrowIndex .up
+  if debt ≤ assets then pure (debt, principal) else do
+    require (assets ≠ 0)
+    let cleared ← toPrincipal assets m.borrowIndex .up
+    pure (← toDebt cleared m.borrowIndex .up, cleared)
 
 /-- `BorrowLogic.reduceDebt`: `(what the market is owed less, market after)`. -/
 def reduceDebt (m : Market) (principal : Nat) : Option (Nat × Market) := do

@@ -34,6 +34,20 @@ contract V3InvariantUsdcToken0Test is LocalInvariantTest {
     function _newHandler() internal override returns (LocalRouterHandler) {
         return new V3Handler(false);
     }
+
+    /// @notice CI's shrunk failure (2026-12-10): a router liquidation repaying a sliver of a 21-wei debt cleared no
+    ///         principal yet seized units. A liquidation now repays whole principal, so that sliver reverts
+    function test_sliverLiquidationOfADustDebtClearsDebtOrReverts() public {
+        handler.routerOpen(20960, 2902, 11382, 12350, 20442);
+        handler.warp(33078);
+        handler.swap(true, 115792089237315784047456174635831223332708078880448723302429075438902230122496);
+        handler.setEthPrice(19999999999999999999999999);
+        handler.liquidateBoth(90000000000, 8738, 22011);
+        handler.routerLiquidate(
+            37876633794640792255523278115220740769850650974239059339348279335282688851178, 7762, 1.7e18, 20090
+        );
+        handler.checkAll();
+    }
 }
 
 /// @notice Cold-start empty-market mode on the real Uniswap v3 pool

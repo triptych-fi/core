@@ -166,6 +166,11 @@ interface ITriptychMarketManager is ITriptychCore {
     /// @return Stored `Market` struct (zeroed if the market does not exist)
     function getMarket(Currency asset) external view returns (Market.State memory);
 
+    /// @notice What one unit of principal owes now, interest accrued to this block (27 decimals)
+    /// @param asset Market underlying token
+    /// @return The borrow index `accrueInterest` would leave
+    function borrowIndex(Currency asset) external view returns (uint256);
+
     /// @notice Market asset at `index` in creation order
     /// @param index Market index (`0 .. marketsLength() - 1`)
     /// @return asset Underlying token address

@@ -8,6 +8,12 @@ import {SafeTransferLib} from "solady/utils/SafeTransferLib.sol";
 /**
  *  @title  BaseAdapter
  *  @author Triptych
+ *  @notice Minimal base contract shared by all Triptych DEX adapters.
+ *          - Access control: Binds the adapter to a single immutable `positionManager` and gates core mutators with
+ *            `onlyPositionManager`.
+ *          - Defaults & helpers: Provides default reverting stubs for exact-deposit quoting (`quoteDeposit`,
+ *            `quoteIncrease`), plus helpers for decoding optional exact-liquidity calldata and refunding unused token
+ *            pairs.
  */
 abstract contract BaseAdapter is ITriptychAdapter, ITriptychAdapterViews {
     /// @inheritdoc ITriptychAdapter

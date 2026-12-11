@@ -168,6 +168,8 @@ contract SdkVectors is Script {
         _generate(
             "position_id", "index count id => toId(index, count) adapterIndex(id) number(id)", g.linePositionId, 1000
         );
+        // Last, so every file above keeps its draws
+        _generate("liquidation_repay", "borrowIndex principal assets => charged cleared", g.lineLiquidationRepay, 1000);
     }
 
     function _append(string memory name, string[] memory lines) internal {

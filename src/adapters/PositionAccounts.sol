@@ -9,8 +9,11 @@ import {SafeTransferLib} from "solady/utils/SafeTransferLib.sol";
 /**
  *  @title  PositionAccounts
  *  @author Triptych
- *  @notice Deterministic EIP-1167 `PositionAccount` clones keyed by `lpId`. Deploys one `PositionAccount` copy in its
- *          constructor so its immutable `_adapter` is this adapter and the check works inside every clone.
+ *  @notice Mixin that deploys and manages deterministic EIP-1167 `PositionAccount` clones keyed by `bytes32(lpId)`.
+ *          - Deployment: Creates a single `PositionAccount` implementation in its constructor so every clone inherits
+ *            the immutable `_adapter` reference pointing back to this adapter.
+ *          - Usage: Provides lazy clone deployment (`_ensureAccount`), deterministic address lookup (`accountOf`),
+ *            and adapter-only call/approval helpers (`_accountCall`, `_accountApprove`).
  */
 abstract contract PositionAccounts is IPositionAccounts {
     /// @notice Emitted when a position's deterministic clone is deployed

@@ -15,8 +15,8 @@ An adapter turns one DEX's liquidity positions into Triptych collateral. The cor
 | pool key doesn't fit in the position slot | `PoolRegistry` | v4, Ekubo, Aero, Fables |
 | books balances, IOUs or rewards per address instead of per position | `PositionAccounts` | Aero, Fables |
 
-`UniswapV4Adapter` takes pools without a hook and with any hook whose address has none of the six liquidity
-permissions (`LIQUIDITY_FLAGS`; hook policy).
+`UniswapV4Adapter` takes pools without a hook and with any hook whose address has none of the four removal and
+liquidity-delta permissions (`LIQUIDITY_FLAGS`; hook policy).
 
 Interfaces: `ITriptychRangeAdapter`, plus `ITriptychRewardsAdapter` when there are rewards and `ITriptychStakeAdapter`
 when a holder stakes and unstakes a position (Aero; a Fables position is always staked). `BaseAdapter` already brings

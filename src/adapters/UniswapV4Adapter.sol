@@ -29,16 +29,16 @@ import {SafeTransferLib} from "solady/utils/SafeTransferLib.sol";
 /**
  *  @title  UniswapV4Adapter
  *  @author Triptych
- *  @notice Uniswap v4 liquidity held in the PoolManager directly, one pool position per `lpId` (its salt). `deposit`
- *          data: abi.encode(MintData), minted with the tokens sent to the adapter first, the rest refunded to
- *          `refundTo`. Native ETH is reported, paid and taken as WETH. v4 credits a position's fees on every liquidity
- *          change, so the adapter collects and holds them (HeldFeesAdapter).
- *
- *          Pools without a hook, and with any hook that cannot touch liquidity. The PoolManager calls a hook only for
- *          the permissions set in the low bits of its address, so a hook with none of the six liquidity permissions
- *          never runs in an add, a removal or a fee collection, whatever its code and however it is upgraded: it can't
- *          block, tax or reprice a redeem or a liquidation. The rule is the address alone: no list of hooks and
- *          nothing an admin sets.
+ *  @notice Holds Uniswap v4 LP positions directly in the PoolManager, using `bytes32(lpId)` as each position's salt.
+ *          - Deposits: `deposit` expects `abi.encode(MintData)`. Tokens must be transferred to the adapter beforehand;
+ *            unused amounts are refunded to `refundTo`.
+ *          - Native ETH: Pools with native ETH (`address(0)`) are wrapped/unwrapped automatically and exposed as WETH.
+ *          - Fees: Uniswap v4 settles accrued fees on every liquidity modification, so this adapter inherits
+ *            `HeldFeesAdapter` to custody and track them separately from deposit balances.
+ *          - Hooks: Permissionlessly supports hookless pools and any hook whose address does not set the four blocked
+ *            flags in `LIQUIDITY_FLAGS` (before/after remove liquidity, and add/remove return-delta). Because v4
+ *            enforces hook permissions via the low bits of the hook address, allowed hooks can never run during
+ *            redemptions, liquidations, or fee collections, nor skim tokens on adds or removals — even if upgraded.
  */
 contract UniswapV4Adapter is HeldFeesAdapter, PoolRegistry, ITriptychRangeAdapter, IUnlockCallback {
     using SafeTransferLib for address;
@@ -49,10 +49,9 @@ contract UniswapV4Adapter is HeldFeesAdapter, PoolRegistry, ITriptychRangeAdapte
                              TYPES
         ================================================  */
 
-    /// @notice The permissions no pool's hook may have here: called before or after an add or a removal (a fee
-    ///         collection is a removal of zero), or taking a share of what one moves
-    uint160 public constant LIQUIDITY_FLAGS = Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.AFTER_ADD_LIQUIDITY_FLAG
-        | Hooks.BEFORE_REMOVE_LIQUIDITY_FLAG | Hooks.AFTER_REMOVE_LIQUIDITY_FLAG
+    /// @notice The permissions no pool's hook may have here: called before or after a removal (a fee collection is a
+    ///         removal of zero), or taking a share of what an add or a removal moves
+    uint160 public constant LIQUIDITY_FLAGS = Hooks.BEFORE_REMOVE_LIQUIDITY_FLAG | Hooks.AFTER_REMOVE_LIQUIDITY_FLAG
         | Hooks.AFTER_ADD_LIQUIDITY_RETURNS_DELTA_FLAG | Hooks.AFTER_REMOVE_LIQUIDITY_RETURNS_DELTA_FLAG;
 
     /// @notice `liquidity`: exactly this much; 0: as much as the tokens sent make at the pool price
@@ -452,7 +451,7 @@ contract UniswapV4Adapter is HeldFeesAdapter, PoolRegistry, ITriptychRangeAdapte
         _checkHooks(address(key.hooks));
     }
 
-    /// @dev No hook, or one with none of the liquidity permissions
+    /// @dev No hook, or one with none of the removal or liquidity-delta permissions
     function _checkHooks(address hooks) internal pure {
         if (uint160(hooks) & LIQUIDITY_FLAGS != 0) revert HookNotAllowed(hooks);
     }

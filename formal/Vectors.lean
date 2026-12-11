@@ -40,6 +40,13 @@ def repay : List Nat → Option String
       | none => "err"
   | _ => none
 
+def liquidationRepay : List Nat → Option String
+  | [index, debtPrincipal, assets] =>
+    some <| match liquidationRepayAmounts ⟨0, 0, index⟩ debtPrincipal assets with
+      | some (charged, cleared) => s!"{charged} {cleared}"
+      | none => "err"
+  | _ => none
+
 /-- The whole position is written off, so the contract's position principal after must be 0. -/
 def writeOffLine : List Nat → Option String
   | [supply, totalPrincipal, index, debtPrincipal] =>
@@ -189,7 +196,8 @@ def positionIdLine : List Nat → Option String
 def main (args : List String) : IO UInt32 := do
   let dir : System.FilePath := args.headD "vectors"
   let mut ok := true
-  for (name, model) in [("shares", shares), ("principal", principal), ("borrow", borrow), ("repay", repay), ("write_off", writeOffLine),
+  for (name, model) in [("shares", shares), ("principal", principal), ("borrow", borrow), ("repay", repay),
+      ("liquidation_repay", liquidationRepay), ("write_off", writeOffLine),
       ("repay_book", repayBookLine), ("reward_ledger", rewardLedgerLine), ("seize", seizeLine),
       ("seize_fee", seizeFeeLine), ("merge_mark", mergeMarkLine), ("fee_ledger", feeLedgerLine),
       ("position_id", positionIdLine)] do

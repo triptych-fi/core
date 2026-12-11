@@ -62,7 +62,7 @@ DEX that pays all its pending fees in token0 when collected. Its mint and burn a
 ## Liquidations start from the health check's numbers
 
 `Liquidation.liquidate` is `LiquidationLogic.seizeFor`: its arguments are the collateral and debts in USD that
-`HealthLogic` computed, so Q1–Q4 hold whatever the oracle and the adapter say. They don't cover the check before
+`HealthLogic` computed, so Q1–Q6 hold whatever the oracle and the adapter say. They don't cover the check before
 it (only a position with `minSurplusUsdWad < 0` gets there), nor how the health check prices debts, beyond Q2–Q4's
 hypothesis that the repaid debt is its shares rounded up, priced rounded up (`_debtAssets`, `mulDivRoundingUp`).
 Q2 and Q3 take the adapter's rounding as an argument, `adapterRounding`: the units a position keeps are worth at

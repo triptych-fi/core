@@ -449,6 +449,19 @@ contract SdkWorld {
         );
     }
 
+    function liquidationRepayAmounts(Market.State memory market, uint256 principal, uint256 assets)
+        external
+        returns (uint256, uint256)
+    {
+        market.exists = true;
+        _marketManager.markets[Currency.wrap(OTHER)] = market;
+        uint256 id = ++_nextId;
+        _marketManager.debts[address(this)][id] = DebtLane.unwrap(DebtLanes.lane(market.index, principal));
+        return BorrowLogic.liquidationRepayAmounts(
+            _marketManager, _marketManager.markets[Currency.wrap(OTHER)], address(this), id, assets
+        );
+    }
+
     function feeCut(uint256 amount, uint256 cutWad) external pure returns (uint256) {
         return FeeLogic.cut(amount, cutWad);
     }
