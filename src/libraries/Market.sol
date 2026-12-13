@@ -108,15 +108,21 @@ library Market {
         return market.totalSupplyAssets - totalBorrowAssets(market);
     }
 
-    /// @notice 1e18 = 100%
-    function utilization(State memory market) internal pure returns (uint256) {
-        if (market.totalSupplyAssets == 0) return 0;
-        return FixedPointMathLib.fullMulDiv(totalBorrowAssets(market), WAD, market.totalSupplyAssets);
+    /// @notice Utilization and per-second rates for a market accrued to now. All three are in WAD.
+    function rates(State memory market, uint256 borrowAssets)
+        internal
+        pure
+        returns (uint256 util, uint256 borrowRate, uint256 supplyRate)
+    {
+        util = _utilization(borrowAssets, market.totalSupplyAssets);
+        borrowRate = curve(market.rateAtTarget, utilizationError(util));
+        supplyRate = FixedPointMathLib.fullMulDiv(
+            FixedPointMathLib.fullMulDiv(borrowRate, util, WAD), WAD - market.reserveFactorWad, WAD
+        );
     }
 
-    /// @notice Borrow rate now, per second (1e18 = 100%), for a market accrued to now
-    function borrowRate(State memory market) internal pure returns (uint256) {
-        return curve(market.rateAtTarget, utilizationError(utilization(market)));
+    function _utilization(uint256 borrowed, uint256 supplied) private pure returns (uint256) {
+        return supplied == 0 ? 0 : FixedPointMathLib.fullMulDiv(borrowed, WAD, supplied);
     }
 
     /// @notice Distance from the target, signed WAD: −1e18 at 0% utilization, 0 at the target, 1e18 at 100%
@@ -210,15 +216,6 @@ library Market {
         }
     }
 
-    /// @notice Per second
-    function supplyRate(State memory market, uint256 borrowRatePerSecond) internal pure returns (uint256) {
-        return FixedPointMathLib.fullMulDiv(
-            FixedPointMathLib.fullMulDiv(borrowRatePerSecond, utilization(market), WAD),
-            WAD - market.reserveFactorWad,
-            WAD
-        );
-    }
-
     /**
      *  @notice Grows the borrow index by e^∫rate since the last accrual, rounded down: the interest is what the
      *          market is owed after, less before. An empty market's rate at target doesn't move (no demand to read).
@@ -230,11 +227,12 @@ library Market {
         if (elapsed == 0) return (0, 0);
         market.lastAccrual = block.timestamp.toUint64();
         if (market.totalSupplyAssets == 0) return (0, 0);
-        (uint256 integral, uint256 endRateAtTarget) = adaptiveRate(market.rateAtTarget, utilization(market), elapsed);
+        uint256 owed = totalBorrowAssets(market);
+        (uint256 integral, uint256 endRateAtTarget) =
+            adaptiveRate(market.rateAtTarget, _utilization(owed, market.totalSupplyAssets), elapsed);
         market.rateAtTarget = endRateAtTarget.toUint64();
         if (market.totalBorrowPrincipal == 0) return (0, 0);
 
-        uint256 owed = totalBorrowAssets(market);
         uint256 exponent = integral < MAX_GROWTH_EXPONENT ? integral : MAX_GROWTH_EXPONENT;
         uint256 grown = market.borrowIndex
             + FixedPointMathLib.fullMulDiv(market.borrowIndex, expMinusOne(exponent.toInt256()).toUint256(), WAD * WAD);

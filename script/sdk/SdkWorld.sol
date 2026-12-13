@@ -3,7 +3,6 @@ pragma solidity ^0.8.28;
 
 import {Shape} from "../../src/interfaces/ITriptychRangeAdapter.sol";
 import {BorrowLogic, MarketManagerState} from "../../src/libraries/BorrowLogic.sol";
-import {DebtLanes} from "../../src/libraries/DebtLanes.sol";
 import {FeeCheckpoint, FeeLogic} from "../../src/libraries/FeeLogic.sol";
 import {HealthLogic} from "../../src/libraries/HealthLogic.sol";
 import {HealthMath} from "../../src/libraries/HealthMath.sol";
@@ -14,7 +13,6 @@ import {LiquidityAmounts} from "../../src/libraries/uniswap/LiquidityAmounts.sol
 import {CollateralInput} from "../../src/types/CollateralInput.sol";
 import {Currency} from "../../src/types/Currency.sol";
 import {DebtInput} from "../../src/types/DebtInput.sol";
-import {DebtLane} from "../../src/types/DebtLane.sol";
 import {HealthResult} from "../../src/types/HealthResult.sol";
 import {Holdings} from "../../src/types/Holdings.sol";
 import {PricePoints, priceFromUsd} from "../../src/types/Price.sol";
@@ -219,6 +217,11 @@ contract SdkWorld {
         if (_debtAssets.length > 1) (a1, d1) = (_debtAssets[1], _debtAmounts[1]);
     }
 
+    /// @dev Liquidation vectors give debt in assets with one asset per unit of principal.
+    function borrowIndex(address) external pure returns (uint256) {
+        return Market.INITIAL_BORROW_INDEX;
+    }
+
     function debtOf(address, uint256, address asset) external view returns (uint256) {
         for (uint256 i; i < _debtAssets.length; ++i) {
             if (_debtAssets[i] == asset) return _debtAmounts[i];
@@ -402,8 +405,7 @@ contract SdkWorld {
 
     /// @notice A market's utilization and its borrow and supply rates now
     function marketRates(Market.State memory market) external pure returns (uint256, uint256, uint256) {
-        uint256 borrowRate = Market.borrowRate(market);
-        return (Market.utilization(market), borrowRate, Market.supplyRate(market, borrowRate));
+        return Market.rates(market, Market.totalBorrowAssets(market));
     }
 
     function accrue(Market.State memory market, uint256 totalSupplyShares)
@@ -438,28 +440,18 @@ contract SdkWorld {
 
     function repayAmounts(Market.State memory market, uint256 principal, uint256 assets)
         external
+        pure
         returns (uint256, uint256)
     {
-        market.exists = true;
-        _marketManager.markets[Currency.wrap(OTHER)] = market;
-        uint256 id = ++_nextId;
-        _marketManager.debts[address(this)][id] = DebtLane.unwrap(DebtLanes.lane(market.index, principal));
-        return BorrowLogic.repayAmounts(
-            _marketManager, _marketManager.markets[Currency.wrap(OTHER)], address(this), id, assets
-        );
+        return BorrowLogic.repayAmounts(principal, market.borrowIndex, assets, Rounding.Down);
     }
 
     function liquidationRepayAmounts(Market.State memory market, uint256 principal, uint256 assets)
         external
+        pure
         returns (uint256, uint256)
     {
-        market.exists = true;
-        _marketManager.markets[Currency.wrap(OTHER)] = market;
-        uint256 id = ++_nextId;
-        _marketManager.debts[address(this)][id] = DebtLane.unwrap(DebtLanes.lane(market.index, principal));
-        return BorrowLogic.liquidationRepayAmounts(
-            _marketManager, _marketManager.markets[Currency.wrap(OTHER)], address(this), id, assets
-        );
+        return BorrowLogic.repayAmounts(principal, market.borrowIndex, assets, Rounding.Up);
     }
 
     function feeCut(uint256 amount, uint256 cutWad) external pure returns (uint256) {

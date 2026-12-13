@@ -488,8 +488,9 @@ contract MarketTest is Test {
 
     function test_supplyRate() public view {
         Market.State memory m = _market(1_000e18, 500e18);
-        uint256 borrowRate = Market.borrowRate(m);
+        (uint256 util, uint256 borrowRate, uint256 supplyRate) = m.rates(m.totalBorrowAssets());
+        assertEq(util, 0.5e18);
         // borrowRate · 50% · 90%
-        assertApproxEqAbs(Market.supplyRate(m, borrowRate), borrowRate * 45 / 100, 1);
+        assertApproxEqAbs(supplyRate, borrowRate * 45 / 100, 1);
     }
 }

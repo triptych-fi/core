@@ -33,14 +33,10 @@ abstract contract FeeLedger is BaseAdapter {
     constructor(address positionManager_) BaseAdapter(positionManager_) {}
 
     modifier onlyAuthorized(address account) {
-        _requireAuthorized(account);
-        _;
-    }
-
-    function _requireAuthorized(address account) private view {
         if (msg.sender != account && !ITriptychERC6909(positionManager).isOperator(account, msg.sender)) {
             revert Unauthorized();
         }
+        _;
     }
 
     /// @notice A position's fee growth per unit as of now

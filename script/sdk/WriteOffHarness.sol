@@ -4,7 +4,7 @@ pragma solidity ^0.8.28;
 import {TriptychMarketManager} from "../../src/core/TriptychMarketManager.sol";
 import {BorrowLogic} from "../../src/libraries/BorrowLogic.sol";
 import {DebtLanes} from "../../src/libraries/DebtLanes.sol";
-import {Market} from "../../src/libraries/Market.sol";
+import {Market, Rounding} from "../../src/libraries/Market.sol";
 import {Currency} from "../../src/types/Currency.sol";
 import {DebtLane} from "../../src/types/DebtLane.sol";
 
@@ -41,7 +41,7 @@ contract WriteOffHarness is TriptychMarketManager {
         returns (uint256 repaid, Market.State memory next, uint256 left)
     {
         _setPosition(market, principal);
-        (, repaid) = _bookRepay(address(this), POSITION, Currency.wrap(ASSET), assets);
+        (, repaid) = _bookRepay(address(this), POSITION, Currency.wrap(ASSET), assets, Rounding.Down);
         return (
             repaid,
             $.markets[Currency.wrap(ASSET)],

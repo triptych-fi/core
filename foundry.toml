@@ -69,6 +69,8 @@ exclude_lints = [
   "uninitialized-local",
   "missing-zero-check",
   "block-timestamp",
+  # Checks sit inside their modifiers (2026-12-12)
+  "unwrapped-modifier-logic",
 ]
 # Ported libraries, tests and the SDK vector script
 ignore = ["src/libraries/uniswap/**", "src/interfaces/external/pyth/**", "test/**", "script/SdkVectors.s.sol", "script/sdk/**"]

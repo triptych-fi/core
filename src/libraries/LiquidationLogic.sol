@@ -6,8 +6,10 @@ import {HealthResult} from "../types/HealthResult.sol";
 import {PRICE_SCALE} from "../types/Price.sol";
 import {MIN_INCENTIVE, WAD} from "./Constants.sol";
 import {HealthLogic} from "./HealthLogic.sol";
+import {Market, Rounding} from "./Market.sol";
 import {FixedPointMathLib} from "solady/utils/FixedPointMathLib.sol";
 
+import {ITriptychMarketManager} from "../interfaces/ITriptychMarketManager.sol";
 import {ITriptychPositionManager} from "../interfaces/ITriptychPositionManager.sol";
 import {ITriptychRiskConfig} from "../interfaces/ITriptychRiskConfig.sol";
 
@@ -27,8 +29,16 @@ library LiquidationLogic {
         HealthLogic.Position memory p = HealthLogic.position(modules, borrower, id, units, totalUnits);
         HealthResult memory health = HealthLogic.evaluate(p);
         if (health.minSurplusUsdWad >= 0 && !liquidatedInLock) revert ITriptychPositionManager.NotLiquidatable();
+        (HealthLogic.Debt memory debt, bool hasOtherDebt) = _find(p.debts, asset);
+        // Price a partial offer at the whole principal it buys, rounded down. The market charges
+        // that principal's debt rounded up, so the payment stays within the offer.
+        if (maxRepayAssets < debt.amount) {
+            uint256 index = ITriptychMarketManager(modules.marketManager).borrowIndex(asset);
+            uint256 principal = Market.toPrincipal(maxRepayAssets, index, Rounding.Down);
+            maxRepayAssets = Market.toDebt(principal, index, Rounding.Down);
+        }
         uint256 feeWad = ITriptychRiskConfig(modules.riskConfig).liquidationFeeWad(modules.adapter);
-        return seizeFor(health, _find(p.debts, asset), maxRepayAssets, units, feeWad, _hasOtherDebt(p.debts, asset));
+        return seizeFor(health, debt, maxRepayAssets, units, feeWad, hasOtherDebt);
     }
 
     /// @notice What a liquidation of a liquidatable position takes for repaying `debt`, up to `maxRepayAssets`
@@ -84,18 +94,12 @@ library LiquidationLogic {
     function _find(HealthLogic.Debt[] memory debts, Currency asset)
         private
         pure
-        returns (HealthLogic.Debt memory debt)
+        returns (HealthLogic.Debt memory debt, bool hasOtherDebt)
     {
         for (uint256 i; i < debts.length; ++i) {
-            if (debts[i].asset == asset) return debts[i];
+            if (debts[i].asset == asset) debt = debts[i];
+            else if (debts[i].amount > 0) hasOtherDebt = true;
         }
-    }
-
-    function _hasOtherDebt(HealthLogic.Debt[] memory debts, Currency asset) private pure returns (bool) {
-        for (uint256 i; i < debts.length; ++i) {
-            if (debts[i].asset != asset && debts[i].amount > 0) return true;
-        }
-        return false;
     }
 
     /// @dev The penalty shrinks to the position's collateral / debt, down to MIN_INCENTIVE

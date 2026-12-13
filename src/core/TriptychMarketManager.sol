@@ -31,6 +31,7 @@ import {ERC6909TokenSupply} from "@openzeppelin/contracts/token/ERC6909/extensio
  *            originate borrows, settle liquidation repayments, or write off bad debt.
  */
 contract TriptychMarketManager is ITriptychMarketManager, TriptychCore {
+    using BorrowLogic for MarketManagerState;
     using Market for Market.State;
     using SafeCastLib for uint256;
 
@@ -65,7 +66,7 @@ contract TriptychMarketManager is ITriptychMarketManager, TriptychCore {
 
     /// @dev Restricts calls to the paired `TriptychPositionManager`
     modifier onlyPositionManager() {
-        if (msg.sender != address(positionManager())) revert NotPositionManager();
+        if (msg.sender != _counterpart) revert NotPositionManager();
         _;
     }
 
@@ -84,13 +85,11 @@ contract TriptychMarketManager is ITriptychMarketManager, TriptychCore {
         if (assets == 0) revert ZeroAmount();
 
         Market.State storage market = _accrue(asset);
-
         uint256 id = asset.toId();
-        shares = Market.toShares(assets, market.totalSupplyAssets, totalSupply(id));
+        shares = Market.toShares(assets, market.totalSupplyAssets, _totalShares(id, market.pendingReserveShares));
         if (shares == 0) revert ZeroAmount();
 
         _pullExact(asset, msg.sender, assets);
-
         market.totalSupplyAssets += assets.toUint128();
         _mint(to, id, shares);
 
@@ -110,16 +109,12 @@ contract TriptychMarketManager is ITriptychMarketManager, TriptychCore {
         if (msg.sender != owner && !isOperator(owner, msg.sender)) _spendAllowance(owner, msg.sender, id, shares);
 
         Market.State storage market = _accrue(asset);
-        assets = Market.toAssets(shares, market.totalSupplyAssets, totalSupply(id));
+        assets = Market.toAssets(shares, market.totalSupplyAssets, _totalShares(id, market.pendingReserveShares));
         if (assets == 0) revert ZeroAmount();
-        if (assets > market.totalSupplyAssets - BorrowLogic.totalBorrowAssets(market)) {
-            revert InsufficientCash(asset);
-        }
+        if (assets > market.totalSupplyAssets - BorrowLogic.totalBorrowAssets(market)) revert InsufficientCash(asset);
 
         _burn(owner, id, shares);
-
         market.totalSupplyAssets -= assets.toUint128();
-
         asset.transfer(receiver, assets);
 
         emit Redeem(receiver, owner, asset, assets, shares);
@@ -137,7 +132,6 @@ contract TriptychMarketManager is ITriptychMarketManager, TriptychCore {
     /// @inheritdoc ITriptychMarketManager
     function mintReserves(Currency asset) external override nonReentrant returns (uint256 shares) {
         Market.State storage market = $.markets[asset];
-        if (!market.exists) return 0;
         shares = market.pendingReserveShares;
         if (shares == 0) return 0;
         market.pendingReserveShares = 0;
@@ -151,7 +145,7 @@ contract TriptychMarketManager is ITriptychMarketManager, TriptychCore {
         nonReentrant
         returns (uint256 repaid)
     {
-        (, repaid) = _bookRepay(account, id, asset, assets);
+        (, repaid) = _bookRepay(account, id, asset, assets, Rounding.Down);
         _pullExact(asset, msg.sender, repaid);
     }
 
@@ -168,11 +162,12 @@ contract TriptychMarketManager is ITriptychMarketManager, TriptychCore {
         if (assets == 0) revert ZeroAmount();
         Market.State storage market = _accrue(asset);
 
-        uint256 fee = BorrowLogic.borrowFee(assets, feeWad);
         uint256 lender = asset.toId();
+        uint256 fee = BorrowLogic.borrowFee(assets, feeWad);
+        uint256 totalShares = fee == 0 ? 0 : _totalShares(lender, market.pendingReserveShares);
         uint256 feeShares;
-        (principal, feeShares) = BorrowLogic.addDebt($, market, asset, account, id, assets, fee, totalSupply(lender));
-        if (feeShares > 0) _bookReserves(market, lender, feeShares);
+        (principal, feeShares) = $.addDebt(market, asset, account, id, assets, fee, totalShares);
+        _bookReserves(market, lender, feeShares);
 
         asset.transfer(to, assets);
 
@@ -191,19 +186,16 @@ contract TriptychMarketManager is ITriptychMarketManager, TriptychCore {
         onlyPositionManager
         returns (uint256 repaid)
     {
-        // Book repayment first (tokens are pulled later via `collectRepayment` when the locker settles)
-        Market.State storage market = _accrue(asset);
-        uint256 principal;
-        (repaid, principal) = BorrowLogic.liquidationRepayAmounts($, market, account, id, assets);
-        BorrowLogic.repay($, market, account, id, repaid, principal);
-        emit Repay(account, id, asset, repaid, principal);
-        if (fee > 0) {
-            // Credit the protocol's liquidation fee as pending reserve shares backed by the settled fee tokens
-            uint256 lender = asset.toId();
-            uint256 feeShares = Market.toShares(fee, market.totalSupplyAssets, totalSupply(lender));
-            market.totalSupplyAssets += fee.toUint128();
-            if (feeShares > 0) _bookReserves(market, lender, feeShares);
-        }
+        // The locker pays later via collectRepayment.
+        Market.State storage market;
+        (market, repaid) = _bookRepay(account, id, asset, assets, Rounding.Up);
+        if (fee == 0) return repaid;
+
+        uint256 lender = asset.toId();
+        uint256 shares =
+            Market.toShares(fee, market.totalSupplyAssets, _totalShares(lender, market.pendingReserveShares));
+        market.totalSupplyAssets += fee.toUint128();
+        _bookReserves(market, lender, shares);
     }
 
     /// @inheritdoc ITriptychMarketManager
@@ -231,24 +223,20 @@ contract TriptychMarketManager is ITriptychMarketManager, TriptychCore {
 
     /// @inheritdoc ITriptychMarketManager
     function createMarket(Currency asset) external override {
-        if ($.markets[asset].exists) revert MarketAlreadyExists(asset);
+        Market.State storage market = $.markets[asset];
+        if (market.exists) revert MarketAlreadyExists(asset);
         if ($.marketCount == MAX_MARKETS) revert TooManyMarkets();
 
         (address aggregator,,) = ITriptychOracle(oracle).feedOf(asset);
         if (aggregator == address(0)) revert NoOracleFeed(asset);
 
         uint8 index = $.marketCount.toUint8();
-        $.markets[asset] = Market.State({
-            exists: true,
-            index: index,
-            totalSupplyAssets: 0,
-            pendingReserveShares: 0,
-            totalBorrowPrincipal: 0,
-            borrowIndex: Market.INITIAL_BORROW_INDEX,
-            lastAccrual: block.timestamp.toUint64(),
-            reserveFactorWad: INITIAL_RESERVE_FACTOR,
-            rateAtTarget: Market.INITIAL_RATE_AT_TARGET.toUint64()
-        });
+        market.exists = true;
+        market.index = index;
+        market.borrowIndex = Market.INITIAL_BORROW_INDEX;
+        market.lastAccrual = block.timestamp.toUint64();
+        market.reserveFactorWad = INITIAL_RESERVE_FACTOR;
+        market.rateAtTarget = Market.INITIAL_RATE_AT_TARGET.toUint64();
         $.marketList[index] = asset;
         ++$.marketCount;
 
@@ -276,7 +264,7 @@ contract TriptychMarketManager is ITriptychMarketManager, TriptychCore {
     ///      reflects the protocol's accrued cut without minting on every accrual
     function totalSupply(uint256 id) public view override(ERC6909TokenSupply, IERC6909TokenSupply) returns (uint256) {
         if (id > type(uint160).max) return 0;
-        return super.totalSupply(id) + $.markets[CurrencyLibrary.fromId(id)].pendingReserveShares;
+        return _totalShares(id, $.markets[CurrencyLibrary.fromId(id)].pendingReserveShares);
     }
 
     /// @inheritdoc ITriptychMarketManager
@@ -291,10 +279,9 @@ contract TriptychMarketManager is ITriptychMarketManager, TriptychCore {
 
     /// @inheritdoc ITriptychMarketManager
     function borrowIndex(Currency asset) external view override returns (uint256) {
-        Market.State memory market = $.markets[asset];
+        Market.State storage market = $.markets[asset];
         if (!market.exists) revert MarketNotFound(asset);
-        market.accrue();
-        return market.borrowIndex;
+        return _borrowIndex(market);
     }
 
     /// @inheritdoc ITriptychMarketManager
@@ -344,12 +331,12 @@ contract TriptychMarketManager is ITriptychMarketManager, TriptychCore {
             uint256 borrowIndex
         )
     {
-        (Market.State memory market,) = _expectedMarket(asset);
+        Market.State memory market = $.markets[asset];
+        if (!market.exists) revert MarketNotFound(asset);
+        market.accrue();
         supplyAssets = market.totalSupplyAssets;
         borrowAssets = market.totalBorrowAssets();
-        utilizationWad = market.utilization();
-        borrowRateWad = market.borrowRate();
-        supplyRateWad = market.supplyRate(borrowRateWad);
+        (utilizationWad, borrowRateWad, supplyRateWad) = market.rates(borrowAssets);
         rateAtTargetWad = market.rateAtTarget;
         borrowIndex = market.borrowIndex;
     }
@@ -365,11 +352,11 @@ contract TriptychMarketManager is ITriptychMarketManager, TriptychCore {
         if (l0.isEmpty()) return (CurrencyLibrary.ADDRESS_ZERO, 0, CurrencyLibrary.ADDRESS_ZERO, 0);
 
         asset0 = $.marketList[l0.marketIndex()];
-        amount0 = _debtAssets(asset0, l0.principal());
+        amount0 = _debtAssets($.markets[asset0], l0.principal());
 
         if (!l1.isEmpty()) {
             asset1 = $.marketList[l1.marketIndex()];
-            amount1 = _debtAssets(asset1, l1.principal());
+            amount1 = _debtAssets($.markets[asset1], l1.principal());
         }
     }
 
@@ -378,7 +365,8 @@ contract TriptychMarketManager is ITriptychMarketManager, TriptychCore {
         Market.State storage market = $.markets[asset];
         if (!market.exists) return 0;
 
-        return _debtAssets(asset, BorrowLogic.principalOf($, market, account, id));
+        uint256 principal = $.principalOf(market, account, id);
+        return principal == 0 ? 0 : _debtAssets(market, principal);
     }
 
     /// @inheritdoc ITriptychMarketManager
@@ -386,7 +374,7 @@ contract TriptychMarketManager is ITriptychMarketManager, TriptychCore {
         Market.State storage market = $.markets[asset];
         if (!market.exists) return 0;
 
-        return BorrowLogic.principalOf($, market, account, id);
+        return $.principalOf(market, account, id);
     }
 
     /// @inheritdoc ITriptychMarketManager
@@ -411,21 +399,24 @@ contract TriptychMarketManager is ITriptychMarketManager, TriptychCore {
         if (interest == 0) return market;
 
         uint256 id = asset.toId();
-        uint256 reserveShares = accrued.reserveShares(reserveAssets, totalSupply(id));
-        if (reserveShares > 0) _bookReserves(market, id, reserveShares);
+        uint256 reserveShares = accrued.reserveShares(reserveAssets, _totalShares(id, accrued.pendingReserveShares));
+        _bookReserves(market, id, reserveShares);
 
         emit AccrueInterest(asset, interest, reserveShares, accrued.totalBorrowAssets(), accrued.rateAtTarget);
     }
 
     /// @dev Accrues interest and reduces `(account, id)`'s debt in `asset` without transferring tokens
-    function _bookRepay(address account, uint256 id, Currency asset, uint256 assets)
+    function _bookRepay(address account, uint256 id, Currency asset, uint256 assets, Rounding rounding)
         internal
         returns (Market.State storage market, uint256 repaid)
     {
         market = _accrue(asset);
+        uint256 owedPrincipal = $.principalOf(market, account, id);
         uint256 principal;
-        (repaid, principal) = BorrowLogic.repayAmounts($, market, account, id, assets);
-        BorrowLogic.repay($, market, account, id, repaid, principal);
+        (repaid, principal) = BorrowLogic.repayAmounts(owedPrincipal, market.borrowIndex, assets, rounding);
+        // Lenders keep any rounding difference between the payment and the reduction in booked debt.
+        uint256 booked = $.reduceDebt(market, account, id, principal);
+        market.totalSupplyAssets = (repaid + market.totalSupplyAssets - booked).toUint128();
 
         emit Repay(account, id, asset, repaid, principal);
     }
@@ -433,22 +424,28 @@ contract TriptychMarketManager is ITriptychMarketManager, TriptychCore {
     /// @dev Zeroes `(account, id)`'s remaining debt in `asset` and socializes the loss across `totalSupplyAssets`
     function _writeOff(Currency asset, address account, uint256 id) internal {
         Market.State storage market = _accrue(asset);
-        uint256 principal = BorrowLogic.principalOf($, market, account, id);
-        uint256 loss = BorrowLogic.reduceDebt($, market, account, id, principal);
+        uint256 principal = $.principalOf(market, account, id);
+        uint256 loss = $.reduceDebt(market, account, id, principal);
         market.totalSupplyAssets = loss > market.totalSupplyAssets ? 0 : market.totalSupplyAssets - loss.toUint128();
 
         emit BadDebt(account, id, asset, loss);
     }
 
     /// @dev Converts `principal` into current debt assets (including unaccrued interest to `block.timestamp`), rounded up
-    function _debtAssets(Currency asset, uint256 principal) internal view returns (uint256) {
-        if (principal == 0) return 0;
-        Market.State storage market = $.markets[asset];
-        if (market.lastAccrual == block.timestamp) return Market.toDebt(principal, market.borrowIndex, Rounding.Up);
+    function _debtAssets(Market.State storage market, uint256 principal) internal view returns (uint256) {
+        return Market.toDebt(principal, _borrowIndex(market), Rounding.Up);
+    }
 
+    function _borrowIndex(Market.State storage market) internal view returns (uint256) {
+        if (market.lastAccrual == block.timestamp) return market.borrowIndex;
         Market.State memory accrued = market;
         accrued.accrue();
-        return Market.toDebt(principal, accrued.borrowIndex, Rounding.Up);
+        return accrued.borrowIndex;
+    }
+
+    /// @dev Use the pending shares from the market already in storage or memory.
+    function _totalShares(uint256 id, uint256 pending) internal view returns (uint256) {
+        return super.totalSupply(id) + pending;
     }
 
     /// @dev Simulates interest accrual up to `block.timestamp` in memory, returning the updated market and total shares
@@ -456,7 +453,7 @@ contract TriptychMarketManager is ITriptychMarketManager, TriptychCore {
         market = $.markets[asset];
         if (!market.exists) revert MarketNotFound(asset);
 
-        totalShares = totalSupply(asset.toId());
+        totalShares = _totalShares(asset.toId(), market.pendingReserveShares);
         (, uint256 reserveAssets) = market.accrue();
         totalShares += market.reserveShares(reserveAssets, totalShares);
     }
@@ -464,6 +461,7 @@ contract TriptychMarketManager is ITriptychMarketManager, TriptychCore {
     /// @dev Accumulates protocol reserve shares in `pendingReserveShares` (deferred until `mintReserves`), flushing
     ///      immediately if the uint112 accumulator would overflow
     function _bookReserves(Market.State storage market, uint256 id, uint256 shares) internal {
+        if (shares == 0) return;
         uint256 pending = market.pendingReserveShares + shares;
         if (pending > type(uint112).max) {
             market.pendingReserveShares = 0;

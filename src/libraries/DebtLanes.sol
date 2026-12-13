@@ -27,9 +27,9 @@ library DebtLanes {
 
     function principalOf(uint256 word, uint8 idx) internal pure returns (uint256) {
         (DebtLane l0, DebtLane l1) = parse(word);
-        if (l0.isEmpty()) return 0;
+        // An empty lane already has zero principal, including when idx is zero.
         if (l0.marketIndex() == idx) return l0.principal();
-        return !l1.isEmpty() && l1.marketIndex() == idx ? l1.principal() : 0;
+        return l1.marketIndex() == idx ? l1.principal() : 0;
     }
 
     /// @notice Adds `amount` of principal to market `idx`'s lane, or takes the free lane if the position owes one market

@@ -40,12 +40,8 @@ abstract contract BaseAdapter is ITriptychAdapter, ITriptychAdapterViews {
     }
 
     modifier onlyPositionManager() {
-        _requirePositionManager();
-        _;
-    }
-
-    function _requirePositionManager() private view {
         if (msg.sender != positionManager) revert NotPositionManager();
+        _;
     }
 
     /// @dev The exact liquidity an increase's `data` asks for, 0 (what the tokens sent make) when empty

@@ -171,4 +171,62 @@ contract GasBenchmark is HubFixture {
         assertGt(seized, 0);
         console2.log("debts 2 | liquidate the debt outside the pair %s", liquidateGas);
     }
+
+    function test_gas_lender() public {
+        Currency c = Currency.wrap(address(usdc));
+        vm.startPrank(BOB);
+        _coolAll();
+        uint256 shares = marketManager.supply(c, 10e6, BOB);
+        console2.log("supply", _netGas());
+        _coolAll();
+        marketManager.redeem(c, shares, BOB, BOB);
+        console2.log("redeem", _netGas());
+        vm.stopPrank();
+    }
+
+    function test_gas_idle() public {
+        Currency c = Currency.wrap(address(usdc));
+        vm.warp(block.timestamp + 1 hours);
+        _coolAll();
+        marketManager.accrueInterest(c);
+        console2.log("idle accrual", _netGas());
+        _coolAll();
+        marketManager.marketState(c);
+        console2.log("market state", _netGas());
+    }
+
+    function test_gas_borrowAndRepay() public {
+        Currency c = Currency.wrap(address(usdc));
+        _coolAll();
+        _borrow(ALICE, address(usdc), 100e6);
+        console2.log("first borrow", _netGas());
+        riskConfig.setBorrowFee(address(adapter), 0.002e18);
+        _coolAll();
+        _borrow(ALICE, address(usdc), 100e6);
+        console2.log("borrow with fee", _netGas());
+        _coolAll();
+        vm.prank(BOB);
+        marketManager.repay(ALICE, id, c, 1e6);
+        console2.log("partial repay", _netGas());
+        vm.warp(block.timestamp + 1 hours);
+        _coolAll();
+        vm.prank(BOB);
+        marketManager.repay(ALICE, id, c, type(uint256).max);
+        console2.log("accrued full repay", _netGas());
+    }
+
+    function test_gas_partialAccrued() public {
+        _openDebts(2);
+        vm.warp(block.timestamp + 1 hours);
+        ethFeed.set(1550e8, block.timestamp);
+        _coolAll();
+        vm.cool(address(lockLiquidator()));
+        vm.prank(CAROL);
+        (uint256 seized, uint256 repaid) =
+            lockLiquidator().liquidate(positionManager, ALICE, id, address(usdc), 100e6, CAROL);
+        console2.log("accrued partial liquidation", _netGas());
+        assertGt(seized, 0);
+        assertGt(repaid, 0);
+        assertLe(repaid, 100e6);
+    }
 }

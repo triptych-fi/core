@@ -13,7 +13,6 @@ import {CurrencyDelta} from "../libraries/CurrencyDelta.sol";
 import {HealthLogic} from "../libraries/HealthLogic.sol";
 import {LiquidationLogic} from "../libraries/LiquidationLogic.sol";
 import {LockLogic} from "../libraries/LockLogic.sol";
-import {Market, Rounding} from "../libraries/Market.sol";
 import {NonzeroDeltaCount} from "../libraries/NonzeroDeltaCount.sol";
 import {PositionId} from "../libraries/PositionId.sol";
 
@@ -108,13 +107,13 @@ contract TriptychPositionManager is ITriptychPositionManager, TriptychCore {
 
     /// @dev Allows only `account` itself or an approved ERC-6909 operator for `account`
     modifier onlyAuthorized(address account) {
-        _requireAuthorized(account);
+        if (msg.sender != account && !isOperator(account, msg.sender)) revert Unauthorized();
         _;
     }
 
     /// @dev Allows only the active `unlock()` callback caller
     modifier onlyLocker() {
-        _requireLocker();
+        if (_locker == address(0) || msg.sender != _locker) revert NotLocker();
         _;
     }
 
@@ -243,16 +242,6 @@ contract TriptychPositionManager is ITriptychPositionManager, TriptychCore {
 
         _requirePosition(id);
 
-        // An offer under the whole debt buys whole units of principal: what it buys of them, rounded down, prices the
-        // seize; the market then clears that principal and charges what it owes, rounded up, at most a wei more and
-        // never over the offer. One worth under a unit is 0 and reverts, so no seize leaves the debt as it was. An
-        // offer of the whole debt or more is left as it is
-        if (maxRepayAssets < marketManager().debtOf(borrower, id, asset)) {
-            uint256 index = marketManager().borrowIndex(asset);
-            maxRepayAssets =
-                Market.toDebt(Market.toPrincipal(maxRepayAssets, index, Rounding.Down), index, Rounding.Down);
-        }
-
         uint256 repayAssets;
         (seizedUnits, repayAssets, fee) = LiquidationLogic.liquidate(
             _modules(id),
@@ -330,10 +319,9 @@ contract TriptychPositionManager is ITriptychPositionManager, TriptychCore {
     /// @inheritdoc ITriptychPositionManager
     function health(address account, uint256 id) public view override returns (HealthResult memory) {
         _requirePosition(id);
-        return
-            HealthLogic.evaluate(
-                HealthLogic.position(_modules(id), account, id, balanceOf(account, id), totalSupply(id))
-            );
+        HealthLogic.Position memory position =
+            HealthLogic.position(_modules(id), account, id, balanceOf(account, id), totalSupply(id));
+        return HealthLogic.evaluate(position);
     }
 
     /*  ================================================
@@ -343,7 +331,7 @@ contract TriptychPositionManager is ITriptychPositionManager, TriptychCore {
     /// @dev Bundles the external module addresses needed to evaluate health or liquidation for position `id`
     function _modules(uint256 id) internal view returns (HealthLogic.Modules memory) {
         return HealthLogic.Modules({
-            oracle: oracle, riskConfig: riskConfig, marketManager: address(marketManager()), adapter: adapterOf(id)
+            oracle: oracle, riskConfig: riskConfig, marketManager: _counterpart, adapter: adapterOf(id)
         });
     }
 
@@ -358,14 +346,6 @@ contract TriptychPositionManager is ITriptychPositionManager, TriptychCore {
     function _isOpened(uint256 id) internal view returns (bool) {
         uint256 count = id.number();
         return count != 0 && count <= _positionCount[id.adapterIndex()];
-    }
-
-    function _requireAuthorized(address account) internal view {
-        if (msg.sender != account && !isOperator(account, msg.sender)) revert Unauthorized();
-    }
-
-    function _requireLocker() internal view {
-        if (_locker == address(0) || msg.sender != _locker) revert NotLocker();
     }
 
     function _requirePosition(uint256 id) internal view {
