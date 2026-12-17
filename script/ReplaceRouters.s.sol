@@ -4,7 +4,6 @@ pragma solidity ^0.8.28;
 import {ITriptychAdapter} from "../src/interfaces/ITriptychAdapter.sol";
 import {TriptychAutomator} from "../src/periphery/TriptychAutomator.sol";
 import {TriptychBaseRouter} from "../src/periphery/TriptychBaseRouter.sol";
-import {TriptychUniswapV3Router} from "../src/periphery/routers/TriptychUniswapV3Router.sol";
 import {DeployTriptych} from "./DeployTriptych.s.sol";
 import {Script, console2} from "forge-std/Script.sol";
 import {VmSafe} from "forge-std/Vm.sol";
@@ -52,19 +51,16 @@ contract ReplaceRouters is Script {
         TriptychAutomator old = TriptychAutomator(vm.parseJsonAddress(json, string.concat(path, ".automator")));
         require(old.positionManager() == positionManager, "the file's automator is another set's");
 
-        TriptychBaseRouter router;
+        string memory artifact;
         if (keccak256(bytes(key)) == keccak256("uniswap-v3")) {
-            router = new TriptychUniswapV3Router(adapter, c.weth, dex, c.pyth);
+            artifact = "TriptychUniswapV3Router.sol:TriptychUniswapV3Router";
         } else if (keccak256(bytes(key)) == keccak256("uniswap-v4")) {
-            // From its artifact: importing it would compile this script, and the other routers, at its 800 runs
-            router = TriptychBaseRouter(
-                payable(vm.deployCode(
-                        "TriptychUniswapV4Router.sol:TriptychUniswapV4Router", abi.encode(adapter, c.weth, dex, c.pyth)
-                    ))
-            );
+            artifact = "TriptychUniswapV4Router.sol:TriptychUniswapV4Router";
         } else {
             revert("no router for this DEX");
         }
+        TriptychBaseRouter router =
+            TriptychBaseRouter(payable(vm.deployCode(artifact, abi.encode(adapter, c.weth, dex, c.pyth))));
         TriptychAutomator automator = new TriptychAutomator(positionManager, address(router), old.maxKeeperFeeBps());
 
         require(

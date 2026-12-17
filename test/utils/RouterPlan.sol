@@ -14,6 +14,22 @@ library RouterPlan {
 
     uint256 internal constant ALL = type(uint256).max;
 
+    function repayAtLeast(Plan memory p, uint256 id, address asset, uint256 minimum)
+        internal
+        pure
+        returns (Plan memory)
+    {
+        return _add(p, ITriptychRouter.Action.RepayAtLeast, abi.encode(id, asset, minimum));
+    }
+
+    function checkPosition(Plan memory p, uint256 id, ITriptychRouter.PositionBounds memory bounds)
+        internal
+        pure
+        returns (Plan memory)
+    {
+        return _add(p, ITriptychRouter.Action.CheckPosition, abi.encode(id, bounds));
+    }
+
     function pull(Plan memory p, address token, uint256 amount) internal pure returns (Plan memory) {
         return _add(p, ITriptychRouter.Action.Pull, abi.encode(token, amount));
     }

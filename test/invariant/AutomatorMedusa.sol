@@ -102,11 +102,7 @@ contract AutomatorMedusa {
         vm.roll(1_000);
 
         factory = new TriptychFactory(
-            address(this),
-            address(0x6A6D),
-            DAO,
-            address(new MarketManagerDeployer()),
-            address(new PositionManagerDeployer())
+            address(this), address(0x6A6D), DAO, new MarketManagerDeployer(), new PositionManagerDeployer()
         );
         oracle = TriptychOracle(factory.oracle());
         riskConfig = TriptychRiskConfig(factory.riskConfig());

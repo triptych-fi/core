@@ -34,7 +34,7 @@ contract HubMarketsTest is Test {
     function setUp() public {
         vm.warp(1_000_000);
         factory = new TriptychFactory(
-            address(this), GUARDIAN, DAO, address(new MarketManagerDeployer()), address(new PositionManagerDeployer())
+            address(this), GUARDIAN, DAO, new MarketManagerDeployer(), new PositionManagerDeployer()
         );
         oracle = TriptychOracle(factory.oracle());
         Set memory set = deploySet(factory, "Test", address(new MockAdapter(factory.positionManagerAddress("Test"))));
@@ -65,12 +65,12 @@ contract HubMarketsTest is Test {
         ================================================  */
 
     function test_factory_needsBothDeployers() public {
-        address marketManagerDeployer = address(new MarketManagerDeployer());
-        address positionManagerDeployer = address(new PositionManagerDeployer());
+        MarketManagerDeployer marketManagerDeployer = new MarketManagerDeployer();
+        PositionManagerDeployer positionManagerDeployer = new PositionManagerDeployer();
         vm.expectRevert(ITriptychFactory.ZeroAddress.selector);
-        new TriptychFactory(address(this), GUARDIAN, DAO, marketManagerDeployer, address(0));
+        new TriptychFactory(address(this), GUARDIAN, DAO, marketManagerDeployer, PositionManagerDeployer(address(0)));
         vm.expectRevert(ITriptychFactory.ZeroAddress.selector);
-        new TriptychFactory(address(this), GUARDIAN, DAO, address(0), positionManagerDeployer);
+        new TriptychFactory(address(this), GUARDIAN, DAO, MarketManagerDeployer(address(0)), positionManagerDeployer);
     }
 
     /// @dev Anyone creates the market of a token the oracle prices; it starts at a 20% reserve factor

@@ -99,6 +99,7 @@ contract V4PoolUser is IUnlockCallback {
             if (currency.isAddressZero()) {
                 MockERC20(WETH).transferFrom(payer, address(this), owed);
                 MockWETH(WETH).withdraw(owed);
+                PM.sync(currency);
                 PM.settle{value: owed}();
             } else {
                 PM.sync(currency);
@@ -122,6 +123,7 @@ contract V4PoolUser is IUnlockCallback {
             uint256 owed = uint128(-amount);
             if (currency.isAddressZero()) {
                 vm.deal(address(this), owed);
+                PM.sync(currency);
                 PM.settle{value: owed}();
             } else {
                 PM.sync(currency);

@@ -4,6 +4,7 @@ pragma solidity ^0.8.28;
 import {UniswapV4Adapter} from "../../src/adapters/UniswapV4Adapter.sol";
 import {TriptychMarketManager} from "../../src/core/TriptychMarketManager.sol";
 import {TriptychPositionManager} from "../../src/core/TriptychPositionManager.sol";
+import {IPositionManagerDeployer} from "../../src/interfaces/IDeployers.sol";
 import {ITriptychAutomator} from "../../src/interfaces/ITriptychAutomator.sol";
 import {ITriptychFactory} from "../../src/interfaces/ITriptychFactory.sol";
 import {ITriptychMarketManager} from "../../src/interfaces/ITriptychMarketManager.sol";
@@ -30,11 +31,7 @@ contract DeployTest is Test {
 
     function setUp() public {
         factory = new TriptychFactory(
-            address(this),
-            address(0xBEEF),
-            address(0xDA0),
-            address(new MarketManagerDeployer()),
-            address(new PositionManagerDeployer())
+            address(this), address(0xBEEF), address(0xDA0), new MarketManagerDeployer(), new PositionManagerDeployer()
         );
         oracle = TriptychOracle(factory.oracle());
     }
@@ -85,11 +82,7 @@ contract DeployTest is Test {
     /// @dev The oracle is the factory's own from its constructor: no setter, so it can never be swapped
     function test_factoryCreatesItsOracle() public {
         TriptychFactory fresh = new TriptychFactory(
-            address(this),
-            address(0xBEEF),
-            address(0xDA0),
-            address(new MarketManagerDeployer()),
-            address(new PositionManagerDeployer())
+            address(this), address(0xBEEF), address(0xDA0), new MarketManagerDeployer(), new PositionManagerDeployer()
         );
         assertEq(TriptychOracle(fresh.oracle()).factory(), address(fresh));
         Set memory d = deploySet(fresh, "Uniswap", _adapter(fresh, "Uniswap"));
@@ -174,9 +167,7 @@ contract DeployTest is Test {
         Set memory ekubo = _deploy(factory, "Ekubo");
 
         assertEq(
-            uni.positionManager,
-            PositionManagerDeployer(factory.positionManagerDeployer())
-                .positionManagerAddress("Uniswap", address(factory))
+            uni.positionManager, factory.positionManagerDeployer().positionManagerAddress("Uniswap", address(factory))
         );
         assertEq(address(TriptychMarketManager(uni.marketManager).positionManager()), uni.positionManager);
         assertEq(address(TriptychPositionManager(uni.positionManager).marketManager()), uni.marketManager);
@@ -208,13 +199,12 @@ contract DeployTest is Test {
     ///      caller is in the salt) and isn't registered. (A lookalike can still be deployed directly; the registry is
     ///      what says which sets are Triptych's.)
     function test_deployersMakeTheCallerTheFactory() public {
-        PositionManagerDeployer positionManagerDeployer = PositionManagerDeployer(factory.positionManagerDeployer());
+        IPositionManagerDeployer positionManagerDeployer = factory.positionManagerDeployer();
         address attacker = address(0xBAD);
         vm.startPrank(attacker);
         address risk = address(new TriptychRiskConfig(attacker));
         address predicted = positionManagerDeployer.positionManagerAddress("Uniswap", attacker);
-        address marketManager =
-            MarketManagerDeployer(factory.marketManagerDeployer()).deploy(address(oracle), risk, predicted);
+        address marketManager = factory.marketManagerDeployer().deploy(address(oracle), risk, predicted);
         address positionManager = positionManagerDeployer.deploy("Uniswap", address(oracle), risk, marketManager);
         vm.stopPrank();
 

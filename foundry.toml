@@ -30,6 +30,7 @@ optimizer_runs = 49_999
 additional_compiler_profiles = [{ name = "800", optimizer_runs = 800 }]
 compilation_restrictions = [
   { paths = "src/adapters/FablesAdapter.sol", max_optimizer_runs = 800 },
+  { paths = "src/periphery/routers/TriptychUniswapV3Router.sol", max_optimizer_runs = 800 },
   { paths = "src/periphery/routers/TriptychFablesRouter.sol", max_optimizer_runs = 800 },
   { paths = "src/periphery/routers/TriptychUniswapV4Router.sol", max_optimizer_runs = 800 },
   { paths = "src/periphery/TriptychPreviews.sol", max_optimizer_runs = 800 },

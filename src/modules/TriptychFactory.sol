@@ -36,10 +36,10 @@ contract TriptychFactory is ITriptychFactory {
     address public immutable override riskConfig;
 
     /// @inheritdoc ITriptychFactory
-    address public immutable override marketManagerDeployer;
+    IMarketManagerDeployer public immutable override marketManagerDeployer;
 
     /// @inheritdoc ITriptychFactory
-    address public immutable override positionManagerDeployer;
+    IPositionManagerDeployer public immutable override positionManagerDeployer;
 
     Deployment[] internal _deployments;
 
@@ -50,12 +50,12 @@ contract TriptychFactory is ITriptychFactory {
         address admin_,
         address guardian_,
         address protocolReserves_,
-        address marketManagerDeployer_,
-        address positionManagerDeployer_
+        IMarketManagerDeployer marketManagerDeployer_,
+        IPositionManagerDeployer positionManagerDeployer_
     ) {
         if (
-            admin_ == address(0) || protocolReserves_ == address(0) || marketManagerDeployer_ == address(0)
-                || positionManagerDeployer_ == address(0)
+            admin_ == address(0) || protocolReserves_ == address(0) || address(marketManagerDeployer_) == address(0)
+                || address(positionManagerDeployer_) == address(0)
         ) revert ZeroAddress();
         admin = admin_;
         guardian = guardian_;
@@ -126,7 +126,7 @@ contract TriptychFactory is ITriptychFactory {
 
     /// @inheritdoc ITriptychFactory
     function positionManagerAddress(bytes32 name) public view override returns (address) {
-        return IPositionManagerDeployer(positionManagerDeployer).positionManagerAddress(name, address(this));
+        return positionManagerDeployer.positionManagerAddress(name, address(this));
     }
 
     /// @inheritdoc ITriptychFactory
@@ -137,12 +137,9 @@ contract TriptychFactory is ITriptychFactory {
 
         d.name = name;
         d.isolated = isolated;
-        d.marketManager = IMarketManagerDeployer(marketManagerDeployer).deploy(oracle, riskConfig, positionManager);
-        d.positionManager =
-            IPositionManagerDeployer(positionManagerDeployer).deploy(name, oracle, riskConfig, d.marketManager);
-        if (d.positionManager != positionManager) {
-            revert PositionManagerAddressMismatch(positionManager, d.positionManager);
-        }
+        d.marketManager = marketManagerDeployer.deploy(oracle, riskConfig, positionManager);
+        d.positionManager = positionManagerDeployer.deploy(name, oracle, riskConfig, d.marketManager);
+        if (d.positionManager != positionManager) revert WrongManagerAddress(positionManager, d.positionManager);
 
         _deployments.push(d);
         _byName[name] = _deployments.length;

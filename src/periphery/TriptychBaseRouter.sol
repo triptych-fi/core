@@ -11,10 +11,12 @@ import {IUnlockCallback} from "../interfaces/callback/IUnlockCallback.sol";
 import {IPyth} from "../interfaces/external/pyth/IPyth.sol";
 import {PositionId} from "../libraries/PositionId.sol";
 import {Currency} from "../types/Currency.sol";
+import {HealthResult} from "../types/HealthResult.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IWETH9} from "@uniswap/v4-periphery/src/interfaces/external/IWETH9.sol";
 import {IAllowanceTransfer} from "permit2/src/interfaces/IAllowanceTransfer.sol";
 import {IPermit2} from "permit2/src/interfaces/IPermit2.sol";
+import {FixedPointMathLib} from "solady/utils/FixedPointMathLib.sol";
 import {SafeTransferLib} from "solady/utils/SafeTransferLib.sol";
 
 /**
@@ -232,7 +234,8 @@ abstract contract TriptychBaseRouter is ITriptychRouter {
         else if (action == uint8(Action.Increase)) _increase(ctx, p);
         else if (action == uint8(Action.Borrow)) _borrow(ctx, p);
         else if (action == uint8(Action.Swap)) _swap(ctx, p);
-        else if (action == uint8(Action.Repay)) _repay(ctx, p);
+        else if (action == uint8(Action.Repay)) _repay(ctx, p, false);
+        else if (action == uint8(Action.RepayAtLeast)) _repay(ctx, p, true);
         else if (action == uint8(Action.Redeem)) _redeem(ctx, p);
         else if (action == uint8(Action.CollectFees)) _collectFees(ctx, p);
         else if (action == uint8(Action.Compound)) _compound(ctx, p);
@@ -246,6 +249,7 @@ abstract contract TriptychBaseRouter is ITriptychRouter {
         else if (action == uint8(Action.Permit)) _permit(ctx, p);
         else if (action == uint8(Action.IncreaseFromUser)) _increaseFromUser(ctx, p);
         else if (action == uint8(Action.IncreaseExact)) _increaseExact(ctx, p);
+        else if (action == uint8(Action.CheckPosition)) _checkPosition(ctx, p);
         else _runDex(ctx, action, p);
     }
 
@@ -264,6 +268,31 @@ abstract contract TriptychBaseRouter is ITriptychRouter {
     /*  ================================================
                             ACTIONS
         ================================================  */
+
+    function _checkPosition(Context memory ctx, bytes calldata p) private view {
+        if (!ctx.lastAction) revert PositionBoundsFailed();
+        (uint256 id, PositionBounds memory b) = abi.decode(p, (uint256, PositionBounds));
+        id = _positionIdOf(ctx, id);
+        (address token0, address token1) = ITriptychAdapter(adapter).tokens(id);
+        if (
+            positionManager.balanceOf(ctx.user, id) < b.minUnits
+                || marketManager.debtOf(ctx.user, id, Currency.wrap(token0)) > b.maxDebt0
+                || marketManager.debtOf(ctx.user, id, Currency.wrap(token1)) > b.maxDebt1
+        ) revert PositionBoundsFailed();
+
+        // Include debts outside the pair. Round leverage up so even a fractional excess fails.
+        HealthResult memory h = positionManager.health(ctx.user, id);
+        if (h.healthWad < b.minHealthWad) revert PositionBoundsFailed();
+        if (b.maxLeverageWad != ALL) {
+            uint256 value = h.collateralUsdWad;
+            if (
+                value <= h.debtUsdWad
+                    || FixedPointMathLib.fullMulDivUp(value, 1e18, value - h.debtUsdWad) > b.maxLeverageWad
+            ) {
+                revert PositionBoundsFailed();
+            }
+        }
+    }
 
     function _pull(Context memory ctx, bytes calldata p) private {
         (address token, uint256 amount) = abi.decode(p, (address, uint256));
@@ -335,13 +364,19 @@ abstract contract TriptychBaseRouter is ITriptychRouter {
         _checkedSwap(tokenIn, tokenOut, amountIn, amountOutMin, route);
     }
 
-    function _repay(Context memory ctx, bytes calldata p) private {
+    function _repay(Context memory ctx, bytes calldata p, bool bounded) private {
         (uint256 id, address asset, uint256 amount) = abi.decode(p, (uint256, address, uint256));
         id = _positionId(ctx, id);
         _track(ctx, asset);
-        if (amount == ALL) {
+        if (bounded || amount == ALL) {
+            uint256 minimum = bounded ? amount : 0;
             amount = asset.balanceOf(address(this));
-            if (amount == 0 || marketManager.debtOf(ctx.user, id, Currency.wrap(asset)) == 0) return;
+            if (amount == 0 && minimum == 0) return;
+            uint256 debt = marketManager.debtOf(ctx.user, id, Currency.wrap(asset));
+            if (debt == 0) return;
+            if (amount < minimum && amount < debt) {
+                revert InsufficientOutput(asset, amount, minimum < debt ? minimum : debt);
+            }
         }
         _approveMax(asset, address(marketManager), amount);
         marketManager.repay(ctx.user, id, Currency.wrap(asset), amount);

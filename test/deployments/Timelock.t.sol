@@ -26,11 +26,7 @@ contract TimelockTest is Test {
         owner[0] = OWNER;
         timelock = new TimelockController(0, owner, owner, address(0));
         factory = new TriptychFactory(
-            address(this),
-            GUARDIAN,
-            address(0xDA0),
-            address(new MarketManagerDeployer()),
-            address(new PositionManagerDeployer())
+            address(this), GUARDIAN, address(0xDA0), new MarketManagerDeployer(), new PositionManagerDeployer()
         );
         // Hand the factory to the timelock: it accepts through itself, at once with a zero delay
         factory.setPendingAdmin(address(timelock));

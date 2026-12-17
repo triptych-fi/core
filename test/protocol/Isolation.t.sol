@@ -35,11 +35,7 @@ contract IsolationTest is Test {
     function setUp() public {
         vm.warp(1_000_000);
         factory = new TriptychFactory(
-            address(this),
-            address(0x6A6D),
-            address(0xDA0),
-            address(new MarketManagerDeployer()),
-            address(new PositionManagerDeployer())
+            address(this), address(0x6A6D), address(0xDA0), new MarketManagerDeployer(), new PositionManagerDeployer()
         );
         TriptychOracle oracle = TriptychOracle(factory.oracle());
 

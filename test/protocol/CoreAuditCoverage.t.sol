@@ -1025,8 +1025,8 @@ contract CoreAuditCoverageTest is HubFixture {
         ================================================  */
 
     function test_factory_adminTransfersZeroChecksAndDeployerMismatch() public {
-        address bd = address(new MarketManagerDeployer());
-        address cd = address(new PositionManagerDeployer());
+        MarketManagerDeployer bd = new MarketManagerDeployer();
+        PositionManagerDeployer cd = new PositionManagerDeployer();
 
         // Zero admin or zero protocolReserves reverts
         vm.expectRevert(ITriptychFactory.ZeroAddress.selector);
@@ -1062,12 +1062,12 @@ contract CoreAuditCoverageTest is HubFixture {
         vm.expectRevert(ITriptychFactory.NotAdmin.selector);
         factory.setGuardian(BOB);
 
-        // Broken position manager deployer triggers PositionManagerAddressMismatch
+        // Broken position manager deployer triggers WrongManagerAddress
         WrongAddressPositionManagerDeployer badCd = new WrongAddressPositionManagerDeployer();
-        TriptychFactory badFactory = new TriptychFactory(address(this), address(1), DAO, bd, address(badCd));
+        TriptychFactory badFactory = new TriptychFactory(address(this), address(1), DAO, bd, badCd);
         address expected = badFactory.positionManagerAddress("Broken");
         vm.expectRevert(
-            abi.encodeWithSelector(ITriptychFactory.PositionManagerAddressMismatch.selector, expected, address(0xDEAD))
+            abi.encodeWithSelector(ITriptychFactory.WrongManagerAddress.selector, expected, address(0xDEAD))
         );
         badFactory.deploy("Broken", true);
     }

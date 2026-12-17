@@ -55,11 +55,7 @@ contract TiedLeverageForkTest is Test {
         vm.createSelectFork(rpc, FORK_BLOCK);
 
         TriptychFactory factory = new TriptychFactory(
-            address(this),
-            address(0x6A6D),
-            address(0xDA0),
-            address(new MarketManagerDeployer()),
-            address(new PositionManagerDeployer())
+            address(this), address(0x6A6D), address(0xDA0), new MarketManagerDeployer(), new PositionManagerDeployer()
         );
         TriptychOracle oracle = TriptychOracle(factory.oracle());
         Set memory set = deploySet(

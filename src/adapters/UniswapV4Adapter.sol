@@ -9,7 +9,6 @@ import {LiquidityAmounts} from "../libraries/uniswap/LiquidityAmounts.sol";
 import {UniswapV4State} from "../libraries/uniswap/UniswapV4State.sol";
 import {Holdings} from "../types/Holdings.sol";
 import {PricePoints} from "../types/Price.sol";
-import {BaseAdapter} from "./BaseAdapter.sol";
 import {HeldFeesAdapter} from "./HeldFeesAdapter.sol";
 import {PoolRegistry} from "./PoolRegistry.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
@@ -30,15 +29,14 @@ import {SafeTransferLib} from "solady/utils/SafeTransferLib.sol";
  *  @title  UniswapV4Adapter
  *  @author Triptych
  *  @notice Holds Uniswap v4 LP positions directly in the PoolManager, using `bytes32(lpId)` as each position's salt.
- *          - Deposits: `deposit` expects `abi.encode(MintData)`. Tokens must be transferred to the adapter beforehand;
- *            unused amounts are refunded to `refundTo`.
+ *          - Deposits: `deposit` expects `abi.encode(MintData)`. Fund and call atomically. Any unreserved balance
+ *            is available to the next deposit or increase, with unused tokens refunded to `refundTo`.
  *          - Native ETH: Pools with native ETH (`address(0)`) are wrapped/unwrapped automatically and exposed as WETH.
  *          - Fees: Uniswap v4 settles accrued fees on every liquidity modification, so this adapter inherits
  *            `HeldFeesAdapter` to custody and track them separately from deposit balances.
  *          - Hooks: Permissionlessly supports hookless pools and any hook whose address does not set the four blocked
- *            flags in `LIQUIDITY_FLAGS` (before/after remove liquidity, and add/remove return-delta). Because v4
- *            enforces hook permissions via the low bits of the hook address, allowed hooks can never run during
- *            redemptions, liquidations, or fee collections, nor skim tokens on adds or removals — even if upgraded.
+ *            flags in `LIQUIDITY_FLAGS`. Add hooks can revert an add. A before-add hook must leave the mint costs
+ *            unchanged. Removal and fee collection never invoke a hook.
  */
 contract UniswapV4Adapter is HeldFeesAdapter, PoolRegistry, ITriptychRangeAdapter, IUnlockCallback {
     using SafeTransferLib for address;
@@ -76,6 +74,7 @@ contract UniswapV4Adapter is HeldFeesAdapter, PoolRegistry, ITriptychRangeAdapte
     }
 
     error NotPoolManager();
+    error MintAmountsChanged();
 
     /*  ================================================
                              STATE
@@ -112,22 +111,17 @@ contract UniswapV4Adapter is HeldFeesAdapter, PoolRegistry, ITriptychRangeAdapte
         returns (uint256 liquidity, address token0, address token1, uint256 used0, uint256 used1)
     {
         MintData memory d = abi.decode(data, (MintData));
-        PoolKey memory key = d.poolKey;
-        _checkPool(key);
+        _checkPool(d.poolKey);
+        Pool memory pool = Pool(d.poolKey, PoolId.unwrap(d.poolKey.toId()));
+        (uint32 index, bool isNew) = _registerPool(pool.id);
+        if (isNew) _pools[index] = pool;
 
-        bytes32 id = PoolId.unwrap(key.toId());
-        (uint32 poolIndex, bool isNew) = _registerPool(id);
-        if (isNew) _pools[poolIndex] = Pool({key: key, id: id});
-
-        uint128 minted;
-        (minted, used0, used1) = _add(lpId, key, id, d.tickLower, d.tickUpper, 0, d.liquidity, refundTo);
-        if (minted == 0) revert NoLiquidity();
-
-        _positions[lpId] =
-            Position({poolIndex: poolIndex, tickLower: d.tickLower, tickUpper: d.tickUpper, liquidity: minted});
-
-        liquidity = minted;
-        (token0, token1) = _pairOf(key);
+        Position memory p = Position(index, d.tickLower, d.tickUpper, 0);
+        (p.liquidity, used0, used1) = _add(lpId, p, pool, d.liquidity, refundTo);
+        if (p.liquidity == 0) revert NoLiquidity();
+        _positions[lpId] = p;
+        liquidity = p.liquidity;
+        (token0, token1) = _pairOf(pool.key);
     }
 
     /// @inheritdoc ITriptychAdapter
@@ -138,11 +132,7 @@ contract UniswapV4Adapter is HeldFeesAdapter, PoolRegistry, ITriptychRangeAdapte
         returns (uint256 liquidityAdded, uint256 used0, uint256 used1)
     {
         Position memory p = _positions[lpId];
-        PoolKey memory key = _pools[p.poolIndex].key;
-        bytes32 id = _pools[p.poolIndex].id;
-        // The add books the fees accrued, at the liquidity before it
-        (liquidityAdded, used0, used1) =
-            _add(lpId, key, id, p.tickLower, p.tickUpper, p.liquidity, _exactLiquidity(data), refundTo);
+        (liquidityAdded, used0, used1) = _add(lpId, p, _pools[p.poolIndex], _exactLiquidity(data), refundTo);
         _checkpointHeld(account, lpId, balance);
         _positions[lpId].liquidity = p.liquidity + liquidityAdded.toUint128();
     }
@@ -159,8 +149,9 @@ contract UniswapV4Adapter is HeldFeesAdapter, PoolRegistry, ITriptychRangeAdapte
         Position memory p = _positions[lpId];
         PoolKey memory key = _pools[p.poolIndex].key;
         uint128 removed = liquidity.toUint128();
-        // The removal books the fees accrued, at the liquidity before it
-        (amount0, amount1) = _remove(lpId, key, p.tickLower, p.tickUpper, p.liquidity, removed, to);
+        BalanceDelta principal = _modify(lpId, p, key, -int256(uint256(removed)), to);
+        (amount0, amount1) = (principal.amount0().toUint128(), principal.amount1().toUint128());
+        if (key.currency0.isAddressZero() && amount0 > 0) weth.safeTransfer(to, amount0);
         _checkpointHeld(account, lpId, balance);
         _positions[lpId].liquidity = p.liquidity - removed;
         if (balance == liquidity) _payFeesOwed(account, lpId, account);
@@ -176,20 +167,13 @@ contract UniswapV4Adapter is HeldFeesAdapter, PoolRegistry, ITriptychRangeAdapte
     /// @notice Uniswap v4 unlock callback, from the PoolManager only
     function unlockCallback(bytes calldata data) external override returns (bytes memory) {
         if (msg.sender != address(poolManager)) revert NotPoolManager();
-        (PoolKey memory key, int24 tickLower, int24 tickUpper, int256 delta, bytes32 salt, address recipient) =
-            abi.decode(data, (PoolKey, int24, int24, int256, bytes32, address));
-        (BalanceDelta callerDelta, BalanceDelta feesAccrued) =
-            poolManager.modifyLiquidity(key, ModifyLiquidityParams(tickLower, tickUpper, delta, salt), "");
-
-        // A removal pays its principal straight to the recipient; an add or a fee collect settles with the adapter
-        if (delta < 0) {
-            _takeRemove(key.currency0, callerDelta.amount0(), feesAccrued.amount0(), recipient);
-            _takeRemove(key.currency1, callerDelta.amount1(), feesAccrued.amount1(), recipient);
-        } else {
-            _settle(key.currency0, callerDelta.amount0());
-            _settle(key.currency1, callerDelta.amount1());
-        }
-        return abi.encode(callerDelta, feesAccrued);
+        (PoolKey memory key, ModifyLiquidityParams memory params, address recipient) =
+            abi.decode(data, (PoolKey, ModifyLiquidityParams, address));
+        (BalanceDelta net, BalanceDelta accrued) = poolManager.modifyLiquidity(key, params, "");
+        BalanceDelta principal = net - accrued;
+        _settle(key.currency0, net.amount0(), principal.amount0(), recipient);
+        _settle(key.currency1, net.amount1(), principal.amount1(), recipient);
+        return abi.encode(principal, accrued);
     }
 
     /*  ================================================
@@ -203,11 +187,8 @@ contract UniswapV4Adapter is HeldFeesAdapter, PoolRegistry, ITriptychRangeAdapte
         returns (PoolKey memory poolKey, bytes32 id, int24 tickLower, int24 tickUpper, uint128 liquidity)
     {
         Position memory p = _positions[lpId];
-        poolKey = _pools[p.poolIndex].key;
-        id = _pools[p.poolIndex].id;
-        tickLower = p.tickLower;
-        tickUpper = p.tickUpper;
-        liquidity = p.liquidity;
+        Pool storage pool = _pools[p.poolIndex];
+        return (pool.key, pool.id, p.tickLower, p.tickUpper, p.liquidity);
     }
 
     /// @inheritdoc ITriptychAdapter
@@ -301,158 +282,100 @@ contract UniswapV4Adapter is HeldFeesAdapter, PoolRegistry, ITriptychRangeAdapte
     function _pendingFees(uint256 lpId) internal view override returns (uint256, uint256, uint256) {
         Position memory p = _positions[lpId];
         if (p.liquidity == 0) return (0, 0, 0);
-        (uint256 pending0, uint256 pending1) = _accrued(lpId, _pools[p.poolIndex].id, p);
-        return (pending0, pending1, p.liquidity);
+        (uint256 inside0, uint256 inside1, uint256 last0, uint256 last1) = UniswapV4State.positionFees(
+            poolManager, _pools[p.poolIndex].id, address(this), p.tickLower, p.tickUpper, bytes32(lpId)
+        );
+        // v4 fee growth wraps.
+        unchecked {
+            return (
+                FullMath.mulDiv(inside0 - last0, p.liquidity, Q128),
+                FullMath.mulDiv(inside1 - last1, p.liquidity, Q128),
+                p.liquidity
+            );
+        }
     }
 
     function _collectPending(uint256 lpId) internal override {
+        (uint256 pending0, uint256 pending1,) = _pendingFees(lpId);
+        if (pending0 == 0 && pending1 == 0) return;
         Position memory p = _positions[lpId];
-        // The PoolManager rejects a zero liquidity change on an empty position
-        if (p.liquidity == 0) return;
-        bytes32 id = _pools[p.poolIndex].id;
-        (uint256 pending0, uint256 pending1) = _accrued(lpId, id, p);
-        if (pending0 > 0 || pending1 > 0) {
-            _modify(lpId, _pools[p.poolIndex].key, p.tickLower, p.tickUpper, p.liquidity, 0, address(0));
-        }
+        _modify(lpId, p, _pools[p.poolIndex].key, 0, address(0));
     }
 
-    /// @dev Sized 1 wei under the amounts sent: v4 rounds up the amounts it takes
-    function _add(
-        uint256 lpId,
-        PoolKey memory key,
-        bytes32 id,
-        int24 tickLower,
-        int24 tickUpper,
-        uint128 existingLiquidity,
-        uint128 exact,
-        address refundTo
-    ) private returns (uint128 liquidity, uint256 used0, uint256 used1) {
-        (address token0, address token1) = _pairOf(key);
+    function _add(uint256 lpId, Position memory p, Pool memory pool, uint128 exact, address refundTo)
+        private
+        returns (uint128 liquidity, uint256 used0, uint256 used1)
+    {
+        (address token0, address token1) = _pairOf(pool.key);
         uint256 amount0 = _sentIn(token0);
         uint256 amount1 = _sentIn(token1);
-
-        liquidity = exact;
-        if (liquidity == 0) {
-            uint160 sqrtPriceX96 = UniswapV4State.sqrtPriceX96(poolManager, id);
-            liquidity = LiquidityAmounts.liquidityAtTicks(
-                sqrtPriceX96, tickLower, tickUpper, amount0 > 0 ? amount0 - 1 : 0, amount1 > 0 ? amount1 - 1 : 0
-            );
-        }
+        bool checkMint = uint160(address(pool.key.hooks)) & Hooks.BEFORE_ADD_LIQUIDITY_FLAG != 0;
+        uint160 price;
+        if (exact == 0 || checkMint) price = UniswapV4State.sqrtPriceX96(poolManager, pool.id);
+        liquidity =
+            exact == 0 ? LiquidityAmounts.liquidityAtTicks(price, p.tickLower, p.tickUpper, amount0, amount1) : exact;
 
         if (liquidity > 0) {
-            (int128 principal0, int128 principal1) =
-                _modify(lpId, key, tickLower, tickUpper, existingLiquidity, int256(uint256(liquidity)), address(0));
-            (used0, used1) = ((-principal0).toUint128(), (-principal1).toUint128());
+            BalanceDelta principal = _modify(lpId, p, pool.key, int256(uint256(liquidity)), address(0));
+            (used0, used1) = ((-principal.amount0()).toUint128(), (-principal.amount1()).toUint128());
+            if (used0 > amount0 || used1 > amount1) revert Underfunded();
+            // A hook can move the price before minting and restore it afterwards. Check principal, excluding fees.
+            if (checkMint) {
+                (uint256 quoted0, uint256 quoted1) =
+                    LiquidityAmounts.mintAmountsAtTicks(price, p.tickLower, p.tickUpper, liquidity);
+                if (used0 != quoted0 || used1 != quoted1) revert MintAmountsChanged();
+            }
         }
-        if (used0 > amount0 || used1 > amount1) revert Underfunded();
-
         _sendPair(token0, token1, amount0 - used0, amount1 - used1, refundTo);
     }
 
-    function _remove(
-        uint256 lpId,
-        PoolKey memory key,
-        int24 tickLower,
-        int24 tickUpper,
-        uint128 existingLiquidity,
-        uint128 liquidity,
-        address to
-    ) private returns (uint256 amount0, uint256 amount1) {
-        (int128 principal0, int128 principal1) = _modify(
-            lpId, key, tickLower, tickUpper, existingLiquidity, -int256(uint256(liquidity)), to
-        );
-        (amount0, amount1) = (principal0.toUint128(), principal1.toUint128());
-        // ERC-20 principal was already taken directly to `to` inside `unlockCallback`; only native ETH needed wrapping
-        if (key.currency0.isAddressZero() && amount0 > 0) weth.safeTransfer(to, amount0);
-    }
-
-    /// @dev v4's callerDelta includes the fees accrued, credited on every liquidity change
-    function _modify(
-        uint256 lpId,
-        PoolKey memory key,
-        int24 tickLower,
-        int24 tickUpper,
-        uint128 existingLiquidity,
-        int256 delta,
-        address recipient
-    ) private returns (int128 principal0, int128 principal1) {
-        (BalanceDelta callerDelta, BalanceDelta feesAccrued) = abi.decode(
-            poolManager.unlock(abi.encode(key, tickLower, tickUpper, delta, bytes32(lpId), recipient)),
-            (BalanceDelta, BalanceDelta)
-        );
-        uint256 fee0 = feesAccrued.amount0().toUint128();
-        uint256 fee1 = feesAccrued.amount1().toUint128();
-        if ((fee0 > 0 || fee1 > 0) && existingLiquidity > 0) {
+    /// @dev v4 realizes fees on every change. Credit them over the liquidity before the change.
+    function _modify(uint256 lpId, Position memory p, PoolKey memory key, int256 delta, address recipient)
+        private
+        returns (BalanceDelta principal)
+    {
+        ModifyLiquidityParams memory params = ModifyLiquidityParams(p.tickLower, p.tickUpper, delta, bytes32(lpId));
+        BalanceDelta accrued;
+        (principal, accrued) =
+            abi.decode(poolManager.unlock(abi.encode(key, params, recipient)), (BalanceDelta, BalanceDelta));
+        if (BalanceDelta.unwrap(accrued) != 0 && p.liquidity != 0) {
             (address token0, address token1) = _pairOf(key);
-            _bookFees(lpId, token0, token1, fee0, fee1, existingLiquidity);
+            _bookFees(lpId, token0, token1, accrued.amount0().toUint128(), accrued.amount1().toUint128(), p.liquidity);
         }
-        principal0 = callerDelta.amount0() - fee0.toInt128();
-        principal1 = callerDelta.amount1() - fee1.toInt128();
     }
 
-    /// @dev Takes ERC-20 principal directly to `recipient` (skipping a bounce through the adapter) and fees to `this`
-    function _takeRemove(Currency currency, int128 totalAmount, int128 feeAmount, address recipient) private {
-        if (totalAmount <= 0) {
-            if (totalAmount < 0) _settle(currency, totalAmount);
-            return;
+    function _settle(Currency currency, int128 net, int128 principal, address recipient) private {
+        // Only a removal has positive principal. Pay ERC-20s directly and wrap native proceeds before forwarding.
+        if (principal > 0 && !currency.isAddressZero()) {
+            poolManager.take(currency, recipient, principal.toUint128());
+            net -= principal;
         }
-        if (currency.isAddressZero()) {
-            uint256 owed = totalAmount.toUint128();
-            poolManager.take(currency, address(this), owed);
-            // slither-disable-next-line arbitrary-send-eth
-            IWETH9(weth).deposit{value: owed}();
-            return;
-        }
-        uint256 fee = feeAmount > 0 ? feeAmount.toUint128() : 0;
-        uint256 principal = totalAmount.toUint128() - fee;
-        if (principal > 0) poolManager.take(currency, recipient, principal);
-        if (fee > 0) poolManager.take(currency, address(this), fee);
-    }
-
-    function _settle(Currency currency, int128 amount) private {
-        if (amount < 0) {
-            uint256 owed = (-amount).toUint128();
+        if (net < 0) {
+            uint256 owed = (-net).toUint128();
             if (currency.isAddressZero()) {
                 IWETH9(weth).withdraw(owed);
+                poolManager.sync(currency);
                 poolManager.settle{value: owed}();
             } else {
                 poolManager.sync(currency);
                 Currency.unwrap(currency).safeTransfer(address(poolManager), owed);
                 poolManager.settle();
             }
-        } else if (amount > 0) {
-            uint256 owed = amount.toUint128();
-            poolManager.take(currency, address(this), owed);
+        } else if (net > 0) {
+            uint256 credit = net.toUint128();
+            poolManager.take(currency, address(this), credit);
             // slither-disable-next-line arbitrary-send-eth
-            if (currency.isAddressZero()) IWETH9(weth).deposit{value: owed}();
+            if (currency.isAddressZero()) IWETH9(weth).deposit{value: credit}();
         }
     }
 
-    /// @dev v4's fee accrual, whose subtraction must wrap
-    function _accrued(uint256 lpId, bytes32 id, Position memory p)
-        private
-        view
-        returns (uint256 pending0, uint256 pending1)
-    {
-        (uint256 inside0, uint256 inside1, uint256 last0, uint256 last1) =
-            UniswapV4State.positionFees(poolManager, id, address(this), p.tickLower, p.tickUpper, bytes32(lpId));
-        unchecked {
-            pending0 = FullMath.mulDiv(inside0 - last0, p.liquidity, Q128);
-            pending1 = FullMath.mulDiv(inside1 - last1, p.liquidity, Q128);
-        }
-    }
-
-    /// @dev Never native ETH paired with WETH (both are reported as WETH), and only a hook `_checkHooks` takes
     function _checkPool(PoolKey memory key) private view {
-        if (key.currency1.isAddressZero()) revert UnsupportedPool();
-        if (key.currency0.isAddressZero() && Currency.unwrap(key.currency1) == weth) {
+        // ETH/WETH would report the same token twice.
+        if (key.currency1.isAddressZero() || (key.currency0.isAddressZero() && Currency.unwrap(key.currency1) == weth))
+        {
             revert UnsupportedPool();
         }
-        _checkHooks(address(key.hooks));
-    }
-
-    /// @dev No hook, or one with none of the removal or liquidity-delta permissions
-    function _checkHooks(address hooks) internal pure {
+        address hooks = address(key.hooks);
         if (uint160(hooks) & LIQUIDITY_FLAGS != 0) revert HookNotAllowed(hooks);
     }
 

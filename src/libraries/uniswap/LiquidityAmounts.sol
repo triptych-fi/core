@@ -52,15 +52,18 @@ library LiquidityAmounts {
             (sqrtPriceAX96, sqrtPriceBX96) = (sqrtPriceBX96, sqrtPriceAX96);
         }
 
+        // Only the limiting side must fit when the price is very close to a tick.
+        uint256 result;
         if (sqrtPriceX96 <= sqrtPriceAX96) {
-            liquidity = _liquidity0(sqrtPriceAX96, sqrtPriceBX96, amount0);
+            result = _liquidity0(sqrtPriceAX96, sqrtPriceBX96, amount0);
         } else if (sqrtPriceX96 < sqrtPriceBX96) {
-            uint128 liquidity0 = _liquidity0(sqrtPriceX96, sqrtPriceBX96, amount0);
-            uint128 liquidity1 = _liquidity1(sqrtPriceAX96, sqrtPriceX96, amount1);
-            liquidity = liquidity0 < liquidity1 ? liquidity0 : liquidity1;
+            uint256 liquidity0 = _liquidity0(sqrtPriceX96, sqrtPriceBX96, amount0);
+            uint256 liquidity1 = _liquidity1(sqrtPriceAX96, sqrtPriceX96, amount1);
+            result = liquidity0 < liquidity1 ? liquidity0 : liquidity1;
         } else {
-            liquidity = _liquidity1(sqrtPriceAX96, sqrtPriceBX96, amount1);
+            result = _liquidity1(sqrtPriceAX96, sqrtPriceBX96, amount1);
         }
+        liquidity = SafeCastLib.toUint128(result);
     }
 
     /// @notice What a mint of `liquidity` in [tickLower, tickUpper] takes at `sqrtPrice`, rounded up as the pool does
@@ -94,13 +97,13 @@ library LiquidityAmounts {
     }
 
     /// @dev amount0 · (√a · √b) / (√b − √a), with √a < √b
-    function _liquidity0(uint160 sqrtPriceAX96, uint160 sqrtPriceBX96, uint256 amount0) private pure returns (uint128) {
+    function _liquidity0(uint160 sqrtPriceAX96, uint160 sqrtPriceBX96, uint256 amount0) private pure returns (uint256) {
         uint256 intermediate = FullMath.mulDiv(sqrtPriceAX96, sqrtPriceBX96, FixedPoint96.Q96);
-        return SafeCastLib.toUint128(FullMath.mulDiv(amount0, intermediate, sqrtPriceBX96 - sqrtPriceAX96));
+        return FullMath.mulDiv(amount0, intermediate, sqrtPriceBX96 - sqrtPriceAX96);
     }
 
     /// @dev amount1 / (√b − √a), with √a < √b
-    function _liquidity1(uint160 sqrtPriceAX96, uint160 sqrtPriceBX96, uint256 amount1) private pure returns (uint128) {
-        return SafeCastLib.toUint128(FullMath.mulDiv(amount1, FixedPoint96.Q96, sqrtPriceBX96 - sqrtPriceAX96));
+    function _liquidity1(uint160 sqrtPriceAX96, uint160 sqrtPriceBX96, uint256 amount1) private pure returns (uint256) {
+        return FullMath.mulDiv(amount1, FixedPoint96.Q96, sqrtPriceBX96 - sqrtPriceAX96);
     }
 }

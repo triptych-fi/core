@@ -147,11 +147,7 @@ abstract contract ForkHandler is StdCheats {
     constructor(address volatile_, address volatileFeed_, address stable_, address stableFeed_) {
         (volatileToken, volatileFeed, stable, stableFeed) = (volatile_, volatileFeed_, stable_, stableFeed_);
         factory = new TriptychFactory(
-            address(this),
-            address(0x6A6D),
-            DAO,
-            address(new MarketManagerDeployer()),
-            address(new PositionManagerDeployer())
+            address(this), address(0x6A6D), DAO, new MarketManagerDeployer(), new PositionManagerDeployer()
         );
         oracle = TriptychOracle(factory.oracle());
         risk = TriptychRiskConfig(factory.riskConfig());

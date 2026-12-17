@@ -78,6 +78,54 @@ contract TriptychRouterTest is HubFixture {
                       Borrow and leverage
         ================================================  */
 
+    function testFuzz_repayAtLeast(uint96 rawHeld, uint96 rawMinimum) public {
+        uint256 debt = 1000e6;
+        uint256 held = bound(rawHeld, 0, 2 * debt);
+        uint256 minimum = bound(rawMinimum, 0, 2 * debt);
+        _borrow(ALICE, address(usdc), debt);
+        usdc.mint(ALICE, held);
+        RouterPlan.Plan memory p;
+        p = p.pull(address(usdc), held).repayAtLeast(id, address(usdc), minimum);
+        bool short = held < minimum && held < debt;
+        if (short) vm.expectPartialRevert(ITriptychRouter.InsufficientOutput.selector);
+        _run(ALICE, p);
+        uint256 paid = short ? 0 : held < debt ? held : debt;
+        assertEq(marketManager.debtOf(ALICE, id, Currency.wrap(address(usdc))), debt - paid);
+        assertEq(usdc.balanceOf(ALICE), debt + held - paid);
+        _assertRouterEmpty();
+    }
+
+    function test_finalBoundsRollback() public {
+        ITriptychRouter.PositionBounds memory b = ITriptychRouter.PositionBounds(ALL, ALL, L, 1e18, 2e18);
+        RouterPlan.Plan memory p;
+        p = p.borrow(id, address(usdc), 1000e6);
+        bool first = adapter.shape(id).token0 == address(usdc);
+        if (first) b.maxDebt0 = 1000e6 - 1;
+        else b.maxDebt1 = 1000e6 - 1;
+        RouterPlan.Plan memory bad = p.checkPosition(id, b);
+        vm.expectRevert(ITriptychRouter.PositionBoundsFailed.selector);
+        _run(ALICE, bad);
+        assertEq(marketManager.debtOf(ALICE, id, Currency.wrap(address(usdc))), 0);
+        b.maxDebt0 = first ? 1000e6 : 0;
+        b.maxDebt1 = first ? 0 : 1000e6;
+        b.maxLeverageWad = 1e18;
+        vm.expectRevert(ITriptychRouter.PositionBoundsFailed.selector);
+        _run(ALICE, p.checkPosition(id, b));
+        b.maxLeverageWad = 2e18;
+        b.minHealthWad = 10e18;
+        vm.expectRevert(ITriptychRouter.PositionBoundsFailed.selector);
+        _run(ALICE, p.checkPosition(id, b));
+        b.minHealthWad = 1e18;
+        b.minUnits = L + 1;
+        vm.expectRevert(ITriptychRouter.PositionBoundsFailed.selector);
+        _run(ALICE, p.checkPosition(id, b));
+        b.minUnits = L;
+        vm.expectRevert(ITriptychRouter.PositionBoundsFailed.selector);
+        _run(ALICE, p.checkPosition(id, b).borrow(id, address(usdc), 1));
+        _run(ALICE, p.checkPosition(id, b));
+        assertEq(usdc.balanceOf(ALICE), 1000e6);
+    }
+
     function test_borrow_sendsTheLoanToTheUser() public {
         RouterPlan.Plan memory p;
         _run(ALICE, p.borrow(id, address(usdc), 1_000e6));

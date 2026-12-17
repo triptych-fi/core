@@ -4,6 +4,15 @@ Lean 4 proofs about a model of Triptych's core math. Lean's kernel checks the pr
 that they mean something: the statements are frozen and reviewed, each one rejects a known-wrong wiring, each
 one's hypotheses can hold, and the model matches the Solidity on its vectors.
 
+## SDK repayment model
+
+`Triptych/Proofs/Deleverage.lean` models a fixed sale followed by a sweep and a bounded
+repayment. It proves token conservation, payment bounds, the split payment identity
+before principal rounding and the ceiling check on final leverage. Run
+`lake build --wfail Triptych` then `bash scripts/mutate-deleverage.sh` to verify that
+removing the sweep breaks the no-refund proof. The model has a concrete position 17
+counterexample. It is separate from the frozen core statements in `Spec.lock`.
+
 ## Layout
 
 - `Triptych/Evm.lean`: `uint256` arithmetic, `none` is a revert (`fullMulDiv`, checked adds, casts).

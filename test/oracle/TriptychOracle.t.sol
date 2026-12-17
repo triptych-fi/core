@@ -19,11 +19,7 @@ contract TriptychOracleTest is Test {
     function setUp() public {
         vm.warp(1_000_000);
         factory = new TriptychFactory(
-            address(this),
-            address(0xBEEF),
-            address(0xDA0),
-            address(new MarketManagerDeployer()),
-            address(new PositionManagerDeployer())
+            address(this), address(0xBEEF), address(0xDA0), new MarketManagerDeployer(), new PositionManagerDeployer()
         );
         oracle = new TriptychOracle(address(factory));
         weth = new MockERC20("WETH", 18);

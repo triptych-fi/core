@@ -7,3 +7,4 @@ import Triptych.Spec
 import Triptych.Mutants
 import Triptych.Witness
 import Triptych.Check
+import Triptych.Proofs.Deleverage

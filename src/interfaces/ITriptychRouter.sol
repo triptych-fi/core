@@ -94,6 +94,12 @@ interface ITriptychRouter is IUnlockCallback {
      *                             takes: the router's balance first, then the wallet. Nothing comes back (Aero: a wei
      *                             of rounding at most); at least min0/min1 must go in. Uniswap v3, v4, Aero and Fables
      *
+     *  @custom:member CheckPosition (uint256 id, PositionBounds bounds) must be last. Checks the caller's position
+     *                             after the preceding actions. 0 selects the position just opened.
+     *
+     *  @custom:member RepayAtLeast (uint256 id, address asset, uint256 minimum) repays the router balance, capped at
+     *                             current debt. Reverts if it cannot cover the lesser of minimum and debt.
+     *
      *  Codes 0..127 are shared across routers (`Action`); codes 128..255 are DEX-local, defined on each DEX's router
      *  alone (`_runDex`) so DEX-specific mechanics never touch this interface.
      */
@@ -118,8 +124,23 @@ interface ITriptychRouter is IUnlockCallback {
         ClaimRewards, // 0x11 (17)
         SetStake, // 0x12 (18)
         IncreaseFromUser, // 0x13 (19)
-        IncreaseExact // 0x14 (20)
+        IncreaseExact, // 0x14 (20)
+        CheckPosition, // 0x15 (21)
+        RepayAtLeast // 0x16 (22)
     }
+
+    /// @notice Amounts are raw pair-token debt and account units. Health and leverage use WAD.
+    ///         Use uint256.max for an unbounded maximum and zero for an unbounded minimum.
+    struct PositionBounds {
+        uint256 maxDebt0;
+        uint256 maxDebt1;
+        uint256 minUnits;
+        uint256 minHealthWad;
+        uint256 maxLeverageWad;
+    }
+
+    /// @notice A final position check failed, or further actions followed it.
+    error PositionBoundsFailed();
 
     /// @custom:error Expired Reverts when `execute` runs after its deadline
     error Expired();

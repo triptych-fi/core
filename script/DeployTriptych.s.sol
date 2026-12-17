@@ -13,7 +13,6 @@ import {PositionManagerDeployer} from "../src/modules/deployers/PositionManagerD
 import {TriptychAutomator} from "../src/periphery/TriptychAutomator.sol";
 import {TriptychBaseRouter} from "../src/periphery/TriptychBaseRouter.sol";
 import {TriptychLens} from "../src/periphery/TriptychLens.sol";
-import {TriptychUniswapV3Router} from "../src/periphery/routers/TriptychUniswapV3Router.sol";
 import {Currency} from "../src/types/Currency.sol";
 import {Timelocked} from "./Timelocked.sol";
 import {TimelockController} from "@openzeppelin/contracts/governance/TimelockController.sol";
@@ -236,7 +235,7 @@ contract DeployTriptych is Script {
 
         // Registry and oracle, shared by every deployment (protocolReserves: the timelock, set below)
         TriptychFactory factory = new TriptychFactory(
-            deployer, guardian, deployer, address(new MarketManagerDeployer()), address(new PositionManagerDeployer())
+            deployer, guardian, deployer, new MarketManagerDeployer(), new PositionManagerDeployer()
         );
         _d.factory = factory;
         TriptychOracle oracle = TriptychOracle(factory.oracle());
@@ -295,7 +294,7 @@ contract DeployTriptych is Script {
         (address token0, address token1) = c.weth < c.stable ? (c.weth, c.stable) : (c.stable, c.weth);
         e.pairKey = keccak256(abi.encode(e.adapter, token0, token1));
         // Swaps in v3 pools only
-        e.router = new TriptychUniswapV3Router(e.adapter, c.weth, v3Factory, c.pyth);
+        e.router = _router("TriptychUniswapV3Router.sol:TriptychUniswapV3Router", e.adapter, c.weth, v3Factory, c.pyth);
         _deployPeriphery(e);
     }
 
@@ -314,20 +313,14 @@ contract DeployTriptych is Script {
         e.adapterIndex = _addAdapter(factory, core, e.adapter);
         e.riskConfig = factory.riskConfig();
         e.pairKey = keccak256(abi.encode(e.adapter, c.weth, c.stable));
-        // From its artifact: it is built at 800 runs to fit the size limit
-        e.router = TriptychBaseRouter(
-            payable(vm.deployCode(
-                    "TriptychUniswapV4Router.sol:TriptychUniswapV4Router",
-                    abi.encode(e.adapter, c.weth, poolManager, c.pyth)
-                ))
-        );
+        e.router =
+            _router("TriptychUniswapV4Router.sol:TriptychUniswapV4Router", e.adapter, c.weth, poolManager, c.pyth);
         _deployPeriphery(e);
     }
 
     /**
      *  @notice "Fables" in the Core set: positions in Fables' v4 pools, held through Fables' LP ledger and always
      *          staked there for FABLES. The same pools earn swap fees as plain positions through "Uniswap v4"
-     *         
      */
     function _deployFables(TriptychFactory factory, ITriptychFactory.Deployment memory core, ChainConfig memory c)
         internal
@@ -464,9 +457,19 @@ contract DeployTriptych is Script {
         vm.serializeBool(o, "isolated", e.set.isolated);
         vm.serializeUint(o, "adapterIndex", e.adapterIndex);
         vm.serializeAddress(o, "router", address(e.router));
+        vm.serializeBool(o, "checkPosition", true);
+        vm.serializeBool(o, "repayAtLeast", true);
         vm.serializeAddress(o, "automator", address(e.automator));
         vm.serializeAddress(o, "lens", address(e.lens));
         return vm.serializeBytes32(o, "pairKey", e.pairKey);
+    }
+
+    /// @dev All routers use the 800-run profile. Importing one here would also lower core optimizer runs.
+    function _router(string memory artifact, address adapter, address weth, address dex, address pyth)
+        internal
+        returns (TriptychBaseRouter)
+    {
+        return TriptychBaseRouter(payable(vm.deployCode(artifact, abi.encode(adapter, weth, dex, pyth))));
     }
 
     /// @dev A set's name as text: its bytes up to the first zero

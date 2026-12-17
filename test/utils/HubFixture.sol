@@ -41,11 +41,7 @@ abstract contract HubFixture is Test {
     function setUp() public virtual {
         vm.warp(1_000_000);
         factory = new TriptychFactory(
-            address(this),
-            address(0x6A6D),
-            DAO,
-            address(new MarketManagerDeployer()),
-            address(new PositionManagerDeployer())
+            address(this), address(0x6A6D), DAO, new MarketManagerDeployer(), new PositionManagerDeployer()
         );
         oracle = TriptychOracle(factory.oracle());
         adapter = new MockAdapter(factory.positionManagerAddress("Uniswap"));

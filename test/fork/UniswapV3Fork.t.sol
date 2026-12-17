@@ -81,11 +81,7 @@ contract UniswapV3ForkTest is AdapterSuite {
         vm.createSelectFork(rpc, FORK_BLOCK);
 
         factory = new TriptychFactory(
-            address(this),
-            address(0x6A6D),
-            DAO,
-            address(new MarketManagerDeployer()),
-            address(new PositionManagerDeployer())
+            address(this), address(0x6A6D), DAO, new MarketManagerDeployer(), new PositionManagerDeployer()
         );
         oracle = TriptychOracle(factory.oracle());
         Set memory set = deploySet(

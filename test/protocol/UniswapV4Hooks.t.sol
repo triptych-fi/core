@@ -17,6 +17,7 @@ import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
+import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {Test} from "forge-std/Test.sol";
 
@@ -102,6 +103,25 @@ abstract contract UniswapV4HooksTest is Test {
         vm.expectRevert(abi.encodeWithSelector(ITriptychAdapter.HookNotAllowed.selector, hooks));
         vm.prank(ALICE);
         positionManager.open(address(adapter), ALICE, ALICE, data);
+    }
+
+    function test_addRejectsChangedMintAmountsEvenWithEnoughFunds() public {
+        uint256 id = _open(ALICE);
+        _fund(handler.mintDataFor(RANGE, LIQUIDITY));
+
+        // Model a change between sizing and execution. The adapter sees the upper tick at sizing,
+        // while the PoolManager mints in range. Both token balances cover the actual mint.
+        bytes32 slot = keccak256(abi.encode(key.toId(), StateLibrary.POOLS_SLOT));
+        uint160 upper = TickMath.getSqrtPriceAtTick(handler.ranges(RANGE, 1));
+        vm.mockCall(address(pm), abi.encodeWithSignature("extsload(bytes32)", slot), abi.encode(upper));
+
+        vm.startPrank(ALICE);
+        vm.expectRevert(UniswapV4Adapter.MintAmountsChanged.selector);
+        positionManager.increaseLiquidity(ALICE, id, ALICE, "");
+        vm.expectRevert(UniswapV4Adapter.MintAmountsChanged.selector);
+        positionManager.increaseLiquidity(ALICE, id, ALICE, abi.encode(LIQUIDITY));
+        vm.stopPrank();
+        assertEq(adapter.units(id), LIQUIDITY);
     }
 
     /*  ================================================
@@ -422,6 +442,19 @@ abstract contract UniswapV4HooksTest is Test {
 
 /// @notice The native ETH/USDC pool
 contract UniswapV4HooksNativeTest is UniswapV4HooksTest {
+    function test_nativeAddsResetAnEarlierErc20Sync() public {
+        // Keep the transient sync and the deposit in one transaction even under Forge isolation.
+        this.openAndIncreaseAfterSync();
+    }
+
+    function openAndIncreaseAfterSync() external {
+        pm.sync(key.currency1);
+        uint256 id = _open(ALICE);
+        pm.sync(key.currency1);
+        _increase(ALICE, id);
+        assertEq(adapter.units(id), positionManager.balanceOf(ALICE, id));
+    }
+
     function _native() internal pure override returns (bool) {
         return true;
     }
